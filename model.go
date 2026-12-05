@@ -7,9 +7,9 @@ import "time"
 // Embed Model in application structs when the conventional ID, CreatedAt, and
 // UpdatedAt fields are desired.
 type Model struct {
-	ID        uint64
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID        uint64    `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 
 	state *modelState
 }

@@ -137,6 +137,20 @@ func (d dialect) CompileSchema(change oro.SchemaChange) ([]oro.CompiledSQL, erro
 		return []oro.CompiledSQL{{
 			SQL: "alter table " + d.QuoteIdent(change.Table.Name) + " rename column " + d.QuoteIdent(change.Current.ColumnName) + " to " + d.QuoteIdent(change.Column.ColumnName),
 		}}, nil
+	case oro.SchemaDropColumn:
+		if change.Current.ColumnName == "" {
+			return nil, &oro.Error{Op: "sqlite.schema", Kind: oro.ErrInvalidArgument}
+		}
+		return []oro.CompiledSQL{{
+			SQL: "alter table " + d.QuoteIdent(change.Table.Name) + " drop column " + d.QuoteIdent(change.Current.ColumnName),
+		}}, nil
+	case oro.SchemaDropIndex:
+		if change.Index.Name == "" {
+			return nil, &oro.Error{Op: "sqlite.schema", Kind: oro.ErrInvalidArgument}
+		}
+		return []oro.CompiledSQL{{
+			SQL: "drop index if exists " + d.QuoteIdent(change.Index.Name),
+		}}, nil
 	default:
 		return nil, &oro.Error{Op: "sqlite.schema", Kind: oro.ErrUnsupported}
 	}

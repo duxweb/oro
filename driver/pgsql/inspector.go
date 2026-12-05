@@ -44,7 +44,7 @@ func (inspector inspector) Table(ctx context.Context, name string) (*oro.TableSp
 	}
 
 	rows, err := inspector.db.QueryContext(ctx, `
-		select column_name, data_type, is_nullable
+		select column_name, data_type, is_nullable, character_maximum_length, numeric_precision, numeric_scale
 		from information_schema.columns
 		where table_schema = current_schema()
 			and table_name = $1
@@ -60,15 +60,21 @@ func (inspector inspector) Table(ctx context.Context, name string) (*oro.TableSp
 		var columnName string
 		var dataType string
 		var nullable string
-		if err := rows.Scan(&columnName, &dataType, &nullable); err != nil {
+		var size, precision, scale sql.NullInt64
+		if err := rows.Scan(&columnName, &dataType, &nullable, &size, &precision, &scale); err != nil {
 			return nil, err
+		}
+		columnType := strings.ToLower(dataType)
+		if columnType == "integer" {
+			columnType = "int32"
 		}
 		table.Columns = append(table.Columns, oro.ColumnSpec{
 			FieldName:  columnName,
 			ColumnName: columnName,
-			Type:       strings.ToLower(dataType),
+			Type:       columnType,
 			Primary:    primary[columnName],
 			Nullable:   nullable == "YES",
+			Size:       int(size.Int64), SizeSet: size.Valid, Precision: int(precision.Int64), Scale: int(scale.Int64),
 		})
 	}
 	if err := rows.Err(); err != nil {

@@ -123,6 +123,8 @@ const (
 	SchemaCreateIndex
 	SchemaUnsafeChange
 	SchemaRenameColumn
+	SchemaDropColumn
+	SchemaDropIndex
 )
 
 type SchemaChange struct {

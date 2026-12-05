@@ -14,6 +14,21 @@ if err := db.Sync(ctx); err != nil {
 }
 ```
 
+Use `SyncPlan` to inspect changes before applying them. The plan is read-only and includes unsafe changes:
+
+```go
+changes, err := db.SyncPlan(ctx)
+if err != nil {
+    return err
+}
+for _, change := range changes {
+    if change.Kind == oro.SchemaUnsafeChange {
+        return fmt.Errorf("review schema change for table %s, column %s", change.Table.Name, change.Column.ColumnName)
+    }
+}
+return db.Sync(ctx)
+```
+
 ## What sync does automatically
 
 Safe changes are applied automatically:
@@ -35,6 +50,8 @@ Potentially destructive changes return an error instead of silently mutating dat
 - ambiguous field rename detection.
 
 The rule is simple: automatic sync is for safe forward changes. Destructive data operations should be explicit application code or a manual database operation.
+
+`SyncPlan` reports these rejected changes without creating the internal snapshot table or applying any DDL.
 
 ## Field type changes
 

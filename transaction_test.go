@@ -6,6 +6,7 @@ import (
 	sqldriver "database/sql/driver"
 	"errors"
 	"io"
+	"reflect"
 	"testing"
 
 	oro "github.com/duxweb/oro"
@@ -99,6 +100,124 @@ func TestNestedTransactionSavepoint(t *testing.T) {
 	}
 }
 
+func TestOnCommitRunsOnlyAfterSuccessfulCommit(t *testing.T) {
+	db, ctx := openSQLiteTestDB(t)
+	var called []string
+
+	err := db.Transaction(ctx, func(tx *oro.DB) error {
+		if err := tx.OnCommit(func() { called = append(called, "committed") }); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(called, []string{"committed"}) {
+		t.Fatalf("callbacks after commit = %v", called)
+	}
+
+	rollbackErr := errors.New("rollback")
+	err = db.Transaction(ctx, func(tx *oro.DB) error {
+		if err := tx.OnCommit(func() { called = append(called, "rolled-back") }); err != nil {
+			return err
+		}
+		return rollbackErr
+	})
+	if !errors.Is(err, rollbackErr) {
+		t.Fatalf("transaction error = %v", err)
+	}
+	if !reflect.DeepEqual(called, []string{"committed"}) {
+		t.Fatalf("callbacks after rollback = %v", called)
+	}
+}
+
+func TestOnCommitClearsCallbacksBeforeInvoke(t *testing.T) {
+	db, ctx := openSQLiteTestDB(t)
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	var panicErr any
+	if err := tx.OnCommit(func() {
+		count++
+		panic("boom")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer func() { panicErr = recover() }()
+		_ = tx.Commit(ctx)
+	}()
+	if panicErr == nil || count != 1 {
+		t.Fatalf("expected panic once, got panic=%v count=%d", panicErr, count)
+	}
+}
+
+func TestNestedOnCommitCallbacksFollowSavepointOutcome(t *testing.T) {
+	db, ctx := openSQLiteTestDB(t)
+	var called []string
+
+	err := db.Transaction(ctx, func(tx *oro.DB) error {
+		if err := tx.OnCommit(func() { called = append(called, "outer") }); err != nil {
+			return err
+		}
+		if err := tx.Transaction(ctx, func(nested *oro.DB) error {
+			return nested.OnCommit(func() { called = append(called, "nested-committed") })
+		}); err != nil {
+			return err
+		}
+		_ = tx.Transaction(ctx, func(nested *oro.DB) error {
+			if err := nested.OnCommit(func() { called = append(called, "nested-rolled-back") }); err != nil {
+				return err
+			}
+			return errors.New("rollback nested savepoint")
+		})
+		return tx.OnCommit(func() { called = append(called, "outer-last") })
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"outer", "nested-committed", "outer-last"}; !reflect.DeepEqual(called, want) {
+		t.Fatalf("callbacks = %v, want %v", called, want)
+	}
+}
+
+func TestNestedOnCommitCallbacksAreDiscardedByOuterRollback(t *testing.T) {
+	db, ctx := openSQLiteTestDB(t)
+	var called []string
+	rollbackErr := errors.New("rollback outer transaction")
+
+	err := db.Transaction(ctx, func(tx *oro.DB) error {
+		if err := tx.Transaction(ctx, func(nested *oro.DB) error {
+			if err := nested.OnCommit(func() { called = append(called, "nested") }); err != nil {
+				return err
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if err := tx.OnCommit(func() { called = append(called, "outer") }); err != nil {
+			return err
+		}
+		return rollbackErr
+	})
+	if !errors.Is(err, rollbackErr) {
+		t.Fatalf("transaction error = %v", err)
+	}
+	if len(called) != 0 {
+		t.Fatalf("callbacks after outer rollback = %v", called)
+	}
+}
+
+func TestOnCommitRequiresOpenTransaction(t *testing.T) {
+	db, _ := openSQLiteTestDB(t)
+	if err := db.OnCommit(func() {}); !errors.Is(err, oro.ErrTransactionRequired) {
+		t.Fatalf("OnCommit() error = %v", err)
+	}
+}
+
 func TestManualSavepointRollback(t *testing.T) {
 	db, ctx := openSQLiteTestDB(t)
 
@@ -133,6 +252,39 @@ func TestManualSavepointRollback(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0]["code"] != "S001" {
 		t.Fatalf("unexpected rows after savepoint rollback %#v", rows)
+	}
+}
+
+func TestManualSavepointRollbackDiscardsCommitCallbacks(t *testing.T) {
+	db, ctx := openSQLiteTestDB(t)
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+
+	var called []string
+	if err := tx.OnCommit(func() { called = append(called, "before") }); err != nil {
+		t.Fatal(err)
+	}
+	savepoint, err := tx.Savepoint(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.OnCommit(func() { called = append(called, "rolled-back") }); err != nil {
+		t.Fatal(err)
+	}
+	if err := savepoint.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.OnCommit(func() { called = append(called, "after") }); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(called, []string{"before", "after"}) {
+		t.Fatalf("commit callbacks = %v", called)
 	}
 }
 

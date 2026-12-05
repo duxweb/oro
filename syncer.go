@@ -32,6 +32,72 @@ func (syncer schemaSyncer) Sync(ctx context.Context, db *DB) error {
 	return nil
 }
 
+func (syncer schemaSyncer) Plan(ctx context.Context, db *DB) ([]SchemaChange, error) {
+	if db == nil || db.runtime == nil || db.runtime.Registry == nil {
+		return nil, &Error{Op: "sync.plan", Kind: ErrInvalidArgument}
+	}
+
+	schemas := uniqueSyncSchemas(db, db.runtime.Registry.Schemas())
+	changes := make([]SchemaChange, 0)
+	for _, schema := range schemas {
+		planned, err := syncer.planSchema(ctx, db, schema)
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, planned...)
+	}
+	return changes, nil
+}
+
+func (syncer schemaSyncer) planSchema(ctx context.Context, db *DB, schema *ModelSchema) ([]SchemaChange, error) {
+	if schema.ShardGroup != "" {
+		connections, err := shardConnections(db, schema)
+		if err != nil {
+			return nil, err
+		}
+		changes := make([]SchemaChange, 0)
+		for _, connection := range connections {
+			planned, err := syncer.planSchemaOnConnection(ctx, db.Connection(connection), schema)
+			if err != nil {
+				return nil, err
+			}
+			changes = append(changes, planned...)
+		}
+		return changes, nil
+	}
+	return syncer.planSchemaOnConnection(ctx, syncDBForSchema(db, schema), schema)
+}
+
+func (syncer schemaSyncer) planSchemaOnConnection(ctx context.Context, db *DB, schema *ModelSchema) ([]SchemaChange, error) {
+	conn, err := connectionForQuery(db, db.session.connection)
+	if err != nil {
+		return nil, err
+	}
+	inspector := conn.Driver.Inspector(conn.Primary)
+	if inspector == nil {
+		return nil, &Error{Op: "sync.plan", Kind: ErrInvalidArgument, Table: schema.Table}
+	}
+
+	target := tableSpecFromSchema(schema)
+	tableNames(db).ApplyTableSpec(&target)
+	snapshotTable := tableNames(db).Snapshot()
+	var snapshot *TableSpec
+	if existing, err := inspector.Table(ctx, snapshotTable); err != nil {
+		return nil, conn.Driver.TranslateError(err)
+	} else if existing != nil {
+		stored, err := loadSchemaSnapshot(ctx, conn.Primary, db.runtime.Executor, conn.Dialect, snapshotTable, schema.Name)
+		if err != nil {
+			return nil, conn.Driver.TranslateError(err)
+		}
+		snapshot = snapshotTableSpec(stored)
+	}
+	current, err := inspector.Table(ctx, target.Name)
+	if err != nil {
+		return nil, conn.Driver.TranslateError(err)
+	}
+	return diffTableSpecWithSnapshot(current, target, snapshot), nil
+}
+
 func uniqueSyncSchemas(db *DB, schemas []*ModelSchema) []*ModelSchema {
 	if len(schemas) < 2 {
 		return schemas

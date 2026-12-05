@@ -54,6 +54,8 @@ type txState struct {
 	tx         *sql.Tx
 	depth      int
 	closed     bool
+	parent     *txState
+	onCommit   []func()
 }
 
 type CacheStore interface {
@@ -99,6 +101,11 @@ type Mapper interface {
 
 type Syncer interface {
 	Sync(ctx context.Context, db *DB) error
+}
+
+// SyncPlanner calculates schema changes without applying them.
+type SyncPlanner interface {
+	Plan(ctx context.Context, db *DB) ([]SchemaChange, error)
 }
 
 type Serializer interface {

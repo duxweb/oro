@@ -14,6 +14,21 @@ err := db.Transaction(ctx, func(tx *oro.DB) error {
 
 Returning an error rolls back the transaction. Returning `nil` commits it.
 
+Register work that must happen only after commit with `OnCommit`:
+
+```go
+err := db.Transaction(ctx, func(tx *oro.DB) error {
+    if err := tx.OnCommit(func() { publishOrderCreated(order.ID) }); err != nil {
+        return err
+    }
+    _, err := tx.Use[Order]().Create(ctx, order)
+    return err
+})
+```
+
+Callbacks registered in a nested transaction are merged into the parent only after the savepoint commits. Rolling back the savepoint or any enclosing transaction discards them.
+The same rule applies to a manually created savepoint: callbacks registered after that savepoint are discarded when it rolls back.
+
 ## Nested transactions
 
 Nested transactions use savepoints when the driver supports them.

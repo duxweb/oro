@@ -8,6 +8,8 @@ const (
 	SchemaCreateIndex  = meta.SchemaCreateIndex
 	SchemaUnsafeChange = meta.SchemaUnsafeChange
 	SchemaRenameColumn = meta.SchemaRenameColumn
+	SchemaDropColumn   = meta.SchemaDropColumn
+	SchemaDropIndex    = meta.SchemaDropIndex
 )
 
 type ModelSchema = meta.ModelSchema

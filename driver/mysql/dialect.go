@@ -49,7 +49,7 @@ func (dialect) DataType(column oro.ColumnSpec) (string, error) {
 		}
 		return "varchar(255)", nil
 	case "text":
-		return "text", nil
+		return "longtext", nil
 	case "bool":
 		return "boolean", nil
 	case "int", "int32":
@@ -70,7 +70,7 @@ func (dialect) DataType(column oro.ColumnSpec) (string, error) {
 	case "double":
 		return "double", nil
 	case "binary":
-		return "blob", nil
+		return "longblob", nil
 	case "json", "string_array", "int_array":
 		return "json", nil
 	case "uuid":
@@ -101,7 +101,7 @@ func (dialect) DataType(column oro.ColumnSpec) (string, error) {
 		if strings.Contains(column.Type, "JSON") {
 			return "json", nil
 		}
-		return "text", nil
+		return "longtext", nil
 	}
 }
 
@@ -141,6 +141,16 @@ func (d dialect) CompileSchema(change oro.SchemaChange) ([]oro.CompiledSQL, erro
 			return nil, &oro.Error{Op: "mysql.schema", Kind: oro.ErrInvalidArgument}
 		}
 		return []oro.CompiledSQL{{SQL: "alter table " + d.QuoteIdent(change.Table.Name) + " rename column " + d.QuoteIdent(change.Current.ColumnName) + " to " + d.QuoteIdent(change.Column.ColumnName)}}, nil
+	case oro.SchemaDropColumn:
+		if change.Current.ColumnName == "" {
+			return nil, &oro.Error{Op: "mysql.schema", Kind: oro.ErrInvalidArgument}
+		}
+		return []oro.CompiledSQL{{SQL: "alter table " + d.QuoteIdent(change.Table.Name) + " drop column " + d.QuoteIdent(change.Current.ColumnName)}}, nil
+	case oro.SchemaDropIndex:
+		if change.Index.Name == "" {
+			return nil, &oro.Error{Op: "mysql.schema", Kind: oro.ErrInvalidArgument}
+		}
+		return []oro.CompiledSQL{{SQL: "drop index " + d.QuoteIdent(change.Index.Name) + " on " + d.QuoteIdent(change.Table.Name)}}, nil
 	case oro.SchemaUnsafeChange:
 		return nil, &oro.Error{Op: "mysql.schema", Kind: oro.ErrUnsafeSchemaChange}
 	default:

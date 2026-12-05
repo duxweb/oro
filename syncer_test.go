@@ -116,7 +116,31 @@ func TestDiffTableSpecDetectsRemovedColumn(t *testing.T) {
 	}
 
 	changes := diffTableSpec(current, target)
-	if len(changes) != 1 || changes[0].Kind != SchemaUnsafeChange || changes[0].Current.ColumnName != "old_code" {
+	if len(changes) != 1 || changes[0].Kind != SchemaDropColumn || changes[0].Current.ColumnName != "old_code" {
+		t.Fatalf("unexpected changes %#v", changes)
+	}
+}
+
+func TestDiffTableSpecDropsDependentIndexBeforeRemovedColumn(t *testing.T) {
+	current := &TableSpec{
+		Name: "products",
+		Columns: []ColumnSpec{
+			{ColumnName: "id", Type: "integer", Primary: true},
+			{ColumnName: "old_code", Type: "text"},
+		},
+		Indexes: []IndexSpec{
+			{Name: "idx_products_old_code", Fields: []string{"old_code"}},
+		},
+	}
+	target := TableSpec{
+		Name: "products",
+		Columns: []ColumnSpec{
+			{ColumnName: "id", Type: "uint64", Primary: true},
+		},
+	}
+
+	changes := diffTableSpec(current, target)
+	if len(changes) != 2 || changes[0].Kind != SchemaDropIndex || changes[0].Index.Name != "idx_products_old_code" || changes[1].Kind != SchemaDropColumn || changes[1].Current.ColumnName != "old_code" {
 		t.Fatalf("unexpected changes %#v", changes)
 	}
 }

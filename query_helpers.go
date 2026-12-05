@@ -1300,9 +1300,6 @@ func upsertLookupConditions(spec WriteSpec, primaryColumns []string, result Exec
 		return nil, &Error{Op: "upsert", Kind: ErrInvalidArgument, Table: spec.Table}
 	}
 	row := spec.Values[0]
-	if result.HasLastInsertID && len(primaryColumns) == 1 {
-		return []Condition{{Field: primaryColumns[0], Op: "=", Value: result.LastInsertID}}, nil
-	}
 	if len(primaryColumns) > 0 {
 		conditions := make([]Condition, 0, len(primaryColumns))
 		for _, column := range primaryColumns {
@@ -1316,6 +1313,11 @@ func upsertLookupConditions(spec WriteSpec, primaryColumns []string, result Exec
 		if len(conditions) == len(primaryColumns) {
 			return conditions, nil
 		}
+	}
+	// Explicit primary keys and conflict updates on MySQL yield LastInsertID=0 with nil error;
+	// only fall back to LastInsertID when an auto-increment primary key was actually generated.
+	if result.HasLastInsertID && result.LastInsertID > 0 && len(primaryColumns) == 1 {
+		return []Condition{{Field: primaryColumns[0], Op: "=", Value: result.LastInsertID}}, nil
 	}
 	if len(spec.Conflict.Columns) == 0 {
 		return nil, &Error{Op: "upsert", Kind: ErrInvalidArgument, Table: spec.Table}
@@ -1368,7 +1370,9 @@ func createRowsWithoutReturning(ctx context.Context, db *DB, conn *Connection, s
 
 	primaryColumn := primaryColumns[0]
 	primaryValue, ok := spec.Values[0][primaryColumn]
-	if result.HasLastInsertID {
+	// Preserve caller-supplied primary keys; MySQL returns LastInsertID=0 (err == nil)
+	// for non-auto-increment inserts such as string session hashes.
+	if (!ok || primaryValue == nil) && result.HasLastInsertID && result.LastInsertID > 0 {
 		primaryValue = result.LastInsertID
 		ok = true
 	}
@@ -1433,7 +1437,7 @@ func createdPrimaryValues(conn *Connection, values []Map, primaryColumn string, 
 		}
 		return ids, nil
 	}
-	if result.HasLastInsertID && len(values) > 0 {
+	if result.HasLastInsertID && result.LastInsertID > 0 && len(values) > 0 {
 		ids := make([]any, 0, len(values))
 		startID := result.LastInsertID
 		switch conn.Dialect.Name() {

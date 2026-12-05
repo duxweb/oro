@@ -14,6 +14,21 @@ err := db.Transaction(ctx, func(tx *oro.DB) error {
 
 返回错误会回滚，返回 `nil` 会提交。
 
+使用 `OnCommit` 注册只有提交后才执行的操作：
+
+```go
+err := db.Transaction(ctx, func(tx *oro.DB) error {
+    if err := tx.OnCommit(func() { publishOrderCreated(order.ID) }); err != nil {
+        return err
+    }
+    _, err := tx.Use[Order]().Create(ctx, order)
+    return err
+})
+```
+
+嵌套事务中的回调只有在 savepoint 提交后才并入父事务；savepoint 或任意外层事务回滚都会丢弃回调。
+手动创建的 savepoint 也遵循相同规则：savepoint 创建后登记的回调会在回滚时丢弃。
+
 ## 嵌套事务
 
 嵌套事务在驱动支持时使用 savepoint。

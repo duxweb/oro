@@ -182,8 +182,27 @@ func (db *DB) beginNested(ctx context.Context) (*DB, error) {
 	clone := *db
 	cloneState := *state
 	cloneState.depth = nextDepth
+	cloneState.parent = state
+	cloneState.onCommit = nil
 	clone.session.tx = &cloneState
 	return &clone, nil
+}
+
+// OnCommit registers a callback that runs after this transaction commits.
+// Callbacks from nested transactions run only if every enclosing transaction commits.
+func (db *DB) OnCommit(fn func()) error {
+	state := db.txState()
+	if state == nil {
+		return &Error{Op: "transaction.on_commit", Kind: ErrTransactionRequired}
+	}
+	if state.closed {
+		return &Error{Op: "transaction.on_commit", Kind: ErrClosed}
+	}
+	if fn == nil {
+		return &Error{Op: "transaction.on_commit", Kind: ErrInvalidArgument}
+	}
+	state.onCommit = append(state.onCommit, fn)
+	return nil
 }
 
 // Commit commits the current transaction or releases a nested savepoint.
@@ -201,6 +220,9 @@ func (db *DB) Commit(ctx context.Context) error {
 			return translateTxError(db, err)
 		}
 		state.closed = true
+		if state.parent != nil {
+			state.parent.onCommit = append(state.parent.onCommit, state.onCommit...)
+		}
 		if err := emitEvent(ctx, db, &Event{Name: AfterCommit, Operation: "commit"}); err != nil {
 			return err
 		}
@@ -210,7 +232,13 @@ func (db *DB) Commit(ctx context.Context) error {
 		return translateTxError(db, err)
 	}
 	state.closed = true
-	return emitEvent(ctx, db, &Event{Name: AfterCommit, Operation: "commit"})
+	eventErr := emitEvent(ctx, db, &Event{Name: AfterCommit, Operation: "commit"})
+	callbacks := state.onCommit
+	state.onCommit = nil
+	for _, callback := range callbacks {
+		callback()
+	}
+	return eventErr
 }
 
 // Rollback rolls back the current transaction or nested savepoint.
@@ -228,20 +256,23 @@ func (db *DB) Rollback(ctx context.Context) error {
 			return translateTxError(db, err)
 		}
 		state.closed = true
+		state.onCommit = nil
 		return emitEvent(ctx, db, &Event{Name: AfterRollback, Operation: "rollback"})
 	}
 	if err := state.tx.Rollback(); err != nil {
 		return translateTxError(db, err)
 	}
 	state.closed = true
+	state.onCommit = nil
 	return emitEvent(ctx, db, &Event{Name: AfterRollback, Operation: "rollback"})
 }
 
 // Savepoint represents a manually controlled transaction savepoint.
 type Savepoint struct {
-	db     *DB
-	name   string
-	closed bool
+	db        *DB
+	name      string
+	closed    bool
+	callbacks int
 }
 
 // Savepoint creates a savepoint on the current transaction.
@@ -254,7 +285,7 @@ func (db *DB) Savepoint(ctx context.Context) (*Savepoint, error) {
 	if _, err := state.tx.ExecContext(ctx, "savepoint "+name); err != nil {
 		return nil, translateTxError(db, err)
 	}
-	return &Savepoint{db: db, name: name}, nil
+	return &Savepoint{db: db, name: name, callbacks: len(state.onCommit)}, nil
 }
 
 // Rollback rolls back to the savepoint.
@@ -270,6 +301,7 @@ func (savepoint *Savepoint) Rollback(ctx context.Context) error {
 	if err != nil {
 		return translateTxError(savepoint.db, err)
 	}
+	state.onCommit = state.onCommit[:min(savepoint.callbacks, len(state.onCommit))]
 	savepoint.closed = true
 	return nil
 }

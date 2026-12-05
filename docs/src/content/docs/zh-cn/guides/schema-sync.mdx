@@ -19,6 +19,21 @@ if err := db.Sync(ctx); err != nil {
 }
 ```
 
+执行前可以用 `SyncPlan` 检查变更。它只读取数据库，并且会包含不安全变更：
+
+```go
+changes, err := db.SyncPlan(ctx)
+if err != nil {
+    return err
+}
+for _, change := range changes {
+    if change.Kind == oro.SchemaUnsafeChange {
+        return fmt.Errorf("review schema change for table %s, column %s", change.Table.Name, change.Column.ColumnName)
+    }
+}
+return db.Sync(ctx)
+```
+
 `Register` 做两件事：
 
 - 解析模型字段、表名、连接、分片和索引；
@@ -78,6 +93,7 @@ func (Product) Define(s *oro.SchemaBuilder) {
 | 无法唯一判断的重命名 | 可能误把新字段当旧字段改名 |
 
 Oro 的原则是：自动同步只能做确定安全的事，数据破坏类变更必须显式处理。
+`SyncPlan` 会在不创建内部快照表、不执行 DDL 的情况下报告这些拒绝的变更。
 
 ## 字段重命名
 

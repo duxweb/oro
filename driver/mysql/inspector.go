@@ -38,7 +38,7 @@ func (inspector inspector) Tables(ctx context.Context) ([]oro.TableInfo, error) 
 
 func (inspector inspector) Table(ctx context.Context, name string) (*oro.TableSpec, error) {
 	rows, err := inspector.db.QueryContext(ctx, `
-		select column_name, data_type, column_type, is_nullable, column_key
+		select column_name, data_type, column_type, is_nullable, column_key, character_maximum_length, numeric_precision, numeric_scale
 		from information_schema.columns
 		where table_schema = database()
 			and table_name = ?
@@ -56,7 +56,8 @@ func (inspector inspector) Table(ctx context.Context, name string) (*oro.TableSp
 		var columnType string
 		var nullable string
 		var columnKey sql.NullString
-		if err := rows.Scan(&columnName, &dataType, &columnType, &nullable, &columnKey); err != nil {
+		var size, precision, scale sql.NullInt64
+		if err := rows.Scan(&columnName, &dataType, &columnType, &nullable, &columnKey, &size, &precision, &scale); err != nil {
 			return nil, err
 		}
 		dbType := columnType
@@ -69,6 +70,7 @@ func (inspector inspector) Table(ctx context.Context, name string) (*oro.TableSp
 			Type:       strings.ToLower(dbType),
 			Primary:    columnKey.Valid && columnKey.String == "PRI",
 			Nullable:   nullable == "YES",
+			Size:       int(size.Int64), SizeSet: size.Valid, Precision: int(precision.Int64), Scale: int(scale.Int64),
 		})
 	}
 	if err := rows.Err(); err != nil {

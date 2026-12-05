@@ -214,6 +214,18 @@ func (db *DB) Sync(ctx context.Context) error {
 	return db.runtime.Syncer.Sync(ctx, db)
 }
 
+// SyncPlan calculates pending schema changes without modifying the database.
+func (db *DB) SyncPlan(ctx context.Context) ([]SchemaChange, error) {
+	if db == nil || db.runtime == nil || db.runtime.Syncer == nil {
+		return nil, &Error{Op: "sync.plan", Kind: ErrInvalidArgument}
+	}
+	planner, ok := db.runtime.Syncer.(SyncPlanner)
+	if !ok {
+		return nil, &Error{Op: "sync.plan", Kind: ErrUnsupported}
+	}
+	return planner.Plan(ctx, db)
+}
+
 // Cache enables result caching for the raw query for ttl.
 func (query *RawQuery) Cache(ttl time.Duration) *RawQuery {
 	clone := *query
