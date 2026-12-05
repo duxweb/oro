@@ -9,12 +9,13 @@ func normalizeTimeArgsUTC(args []any) []any {
 		shouldNormalize := false
 		switch value := arg.(type) {
 		case time.Time:
-			normalizedValue = value.UTC()
-			shouldNormalize = true
+			if value.Location() != time.UTC {
+				normalizedValue = value.UTC()
+				shouldNormalize = true
+			}
 		case *time.Time:
 			if value != nil {
-				utcValue := value.UTC()
-				normalizedValue = utcValue
+				normalizedValue = value.UTC()
 				shouldNormalize = true
 			}
 		}

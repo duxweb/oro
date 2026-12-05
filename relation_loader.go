@@ -110,8 +110,12 @@ func loadHas(ctx context.Context, db *DB, sourceSchema *ModelSchema, models []an
 		return err
 	}
 	if len(keys) == 0 {
+		empty := loadedRelation{loaded: true}
+		if many {
+			empty.many = []any{}
+		}
 		for _, model := range models {
-			if err := setLoadedRelation(model, relation.Name, loadedRelation{many: []any{}, loaded: true}); err != nil {
+			if err := setLoadedRelation(model, relation.Name, empty); err != nil {
 				return err
 			}
 		}
@@ -146,13 +150,17 @@ func loadHas(ctx context.Context, db *DB, sourceSchema *ModelSchema, models []an
 			return err
 		}
 		items := grouped[comparableKey(sourceKey)]
-		if items == nil {
-			items = []any{}
-		}
-		loaded := loadedRelation{many: items, loaded: true}
-		if !many && len(items) > 0 {
-			loaded.one = items[0]
-			loaded.many = nil
+		var loaded loadedRelation
+		if many {
+			if items == nil {
+				items = []any{}
+			}
+			loaded = loadedRelation{many: items, loaded: true}
+		} else {
+			loaded = loadedRelation{loaded: true}
+			if len(items) > 0 {
+				loaded.one = items[0]
+			}
 		}
 		if err := setLoadedRelation(model, relation.Name, loaded); err != nil {
 			return err
@@ -549,7 +557,9 @@ func loadManyToMany(ctx context.Context, db *DB, sourceSchema *ModelSchema, mode
 	if err := applyShardConnection(ctx, db, sourceSchema, &throughSpec, nil, false); err != nil {
 		return err
 	}
-	throughRows, err := relationThroughRows(ctx, db, throughSpec, Snake(relation.SourceForeignKey), sourceKeys)
+	sourceFKColumn := Snake(relation.SourceForeignKey)
+	targetFKColumn := Snake(relation.TargetForeignKey)
+	throughRows, err := relationThroughRows(ctx, db, throughSpec, sourceFKColumn, sourceKeys)
 	if err != nil {
 		return err
 	}
@@ -557,15 +567,16 @@ func loadManyToMany(ctx context.Context, db *DB, sourceSchema *ModelSchema, mode
 	targetKeySet := map[any]struct{}{}
 	targetKeys := []any{}
 	for _, row := range throughRows {
-		sourceKey := comparableKey(row[Snake(relation.SourceForeignKey)])
-		targetKey := comparableKey(row[Snake(relation.TargetForeignKey)])
+		sourceKey := comparableKey(row[sourceFKColumn])
+		targetRaw := row[targetFKColumn]
+		targetKey := comparableKey(targetRaw)
 		if sourceKey == nil || targetKey == nil {
 			continue
 		}
 		sourceToTarget[sourceKey] = append(sourceToTarget[sourceKey], targetKey)
 		if _, ok := targetKeySet[targetKey]; !ok {
 			targetKeySet[targetKey] = struct{}{}
-			targetKeys = append(targetKeys, row[Snake(relation.TargetForeignKey)])
+			targetKeys = append(targetKeys, targetRaw)
 		}
 	}
 	if len(targetKeys) == 0 {
@@ -624,9 +635,13 @@ func loadManyToMany(ctx context.Context, db *DB, sourceSchema *ModelSchema, mode
 }
 
 func newMappedModel(db *DB, schema *ModelSchema, row Map) (any, error) {
-	typ, ok := db.runtime.Registry.TypeForSchema(schema)
-	if !ok {
-		return nil, &Error{Op: "with", Kind: ErrInvalidArgument, Model: schema.Name}
+	typ := schema.Type
+	if typ == nil {
+		var ok bool
+		typ, ok = db.runtime.Registry.TypeForSchema(schema)
+		if !ok {
+			return nil, &Error{Op: "with", Kind: ErrInvalidArgument, Model: schema.Name}
+		}
 	}
 	value := reflect.New(typ).Interface()
 	if err := db.runtime.Mapper.MapModel(schema, row, value); err != nil {
@@ -637,12 +652,30 @@ func newMappedModel(db *DB, schema *ModelSchema, row Map) (any, error) {
 
 func modelFieldValues(models []any, field string) ([]any, error) {
 	values := make([]any, 0, len(models))
-	seen := map[any]struct{}{}
+	seen := make(map[any]struct{}, len(models))
+	var cachedType reflect.Type
+	var cachedIndex []int
 	for _, model := range models {
-		value, err := modelFieldValue(model, field)
-		if err != nil {
-			return nil, err
+		rv := reflect.ValueOf(model)
+		for rv.Kind() == reflect.Pointer {
+			if rv.IsNil() {
+				return nil, &Error{Op: "with", Kind: ErrInvalidArgument}
+			}
+			rv = rv.Elem()
 		}
+		if rv.Type() != cachedType {
+			sf, ok := rv.Type().FieldByName(field)
+			if !ok {
+				return nil, &Error{Op: "with", Kind: ErrUnknownField, Field: field}
+			}
+			cachedType = rv.Type()
+			cachedIndex = sf.Index
+		}
+		fv, ok := fieldByIndexReadSafe(rv, cachedIndex)
+		if !ok {
+			return nil, &Error{Op: "with", Kind: ErrUnknownField, Field: field}
+		}
+		value := fv.Interface()
 		key := comparableKey(value)
 		if key == nil {
 			continue

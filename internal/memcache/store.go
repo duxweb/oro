@@ -45,8 +45,20 @@ func (store *Store) Get(ctx context.Context, key string) ([]byte, bool, error) {
 		return nil, false, nil
 	}
 	if !item.expiresAt.IsZero() && !store.now().Before(item.expiresAt) {
-		_ = store.Forget(ctx, key)
-		return nil, false, nil
+		store.mu.Lock()
+		current, exists := store.items[key]
+		if !exists {
+			store.mu.Unlock()
+			return nil, false, nil
+		}
+		if !current.expiresAt.IsZero() && !store.now().Before(current.expiresAt) {
+			store.forgetLocked(key)
+			store.mu.Unlock()
+			return nil, false, nil
+		}
+		value := append([]byte(nil), current.value...)
+		store.mu.Unlock()
+		return value, true, nil
 	}
 	return append([]byte(nil), item.value...), true, nil
 }

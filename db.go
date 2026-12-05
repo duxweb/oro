@@ -244,7 +244,7 @@ func (query *RawQuery) CacheKey(key string) *RawQuery {
 // CacheTags adds cache invalidation tags to the raw query.
 func (query *RawQuery) CacheTags(tags ...string) *RawQuery {
 	clone := *query
-	clone.cache.Tags = append(clone.cache.Tags, tags...)
+	clone.cache.Tags = append(clipSlice(clone.cache.Tags), tags...)
 	return &clone
 }
 

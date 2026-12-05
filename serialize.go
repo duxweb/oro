@@ -4,7 +4,81 @@ import (
 	"encoding/json"
 	"reflect"
 	"strings"
+	"sync"
 )
+
+var (
+	baseModelType        = reflect.TypeFor[Model]()
+	definerInterfaceType = reflect.TypeFor[Definer]()
+	serializeSchemaCache sync.Map // map[reflect.Type]*cachedParsedSchema
+	serializeStructCache sync.Map // map[reflect.Type]*cachedStructMeta
+)
+
+type cachedParsedSchema struct {
+	schema *ModelSchema
+	ok     bool
+}
+
+type serializeFieldKind uint8
+
+const (
+	serializeFieldRegular serializeFieldKind = iota
+	serializeFieldBaseModel
+	serializeFieldEmbedded
+)
+
+type serializeFieldMeta struct {
+	kind      serializeFieldKind
+	index     []int
+	goName    string
+	jsonName  string
+	omitEmpty bool
+}
+
+type cachedStructMeta struct {
+	fields []serializeFieldMeta
+}
+
+func structSerializeMeta(typ reflect.Type) *cachedStructMeta {
+	if cached, ok := serializeStructCache.Load(typ); ok {
+		return cached.(*cachedStructMeta)
+	}
+	visible := reflect.VisibleFields(typ)
+	fields := make([]serializeFieldMeta, 0, len(visible))
+	for _, field := range visible {
+		if isBaseModelField(field.Name) {
+			continue
+		}
+		if !field.IsExported() || field.Anonymous {
+			if field.Anonymous && field.Type == baseModelType {
+				fields = append(fields, serializeFieldMeta{
+					kind:  serializeFieldBaseModel,
+					index: field.Index,
+				})
+			} else if field.Anonymous && isFlattenableExtensionStruct(field.Type) {
+				fields = append(fields, serializeFieldMeta{
+					kind:  serializeFieldEmbedded,
+					index: field.Index,
+				})
+			}
+			continue
+		}
+		name, skip := jsonFieldName(field)
+		if skip {
+			continue
+		}
+		fields = append(fields, serializeFieldMeta{
+			kind:      serializeFieldRegular,
+			index:     field.Index,
+			goName:    field.Name,
+			jsonName:  name,
+			omitEmpty: isOmitEmpty(field),
+		})
+	}
+	meta := &cachedStructMeta{fields: fields}
+	actual, _ := serializeStructCache.LoadOrStore(typ, meta)
+	return actual.(*cachedStructMeta)
+}
 
 func Serialize(value any, opts ...SerializeOption) any {
 	options := applySerializeOptions(opts)
@@ -42,10 +116,14 @@ func applySerializeOptions(options []SerializeOption) SerializeOptions {
 }
 
 type reflectSerializer struct {
-	rt *Runtime
+	rt      *Runtime
+	schemas map[reflect.Type]*ModelSchema
 }
 
 func (serializer reflectSerializer) Serialize(value any, opts SerializeOptions) any {
+	if serializer.schemas == nil {
+		serializer.schemas = map[reflect.Type]*ModelSchema{}
+	}
 	return serializer.serializeValue(reflect.ValueOf(value), opts, map[visitKey]struct{}{})
 }
 
@@ -64,16 +142,31 @@ func (serializer reflectSerializer) serializeValue(value reflect.Value, opts Ser
 		}
 		return serializer.serializeValue(value.Elem(), opts, seen)
 	}
+	var pushed []visitKey
 	for value.Kind() == reflect.Pointer {
 		if value.IsNil() {
+			for _, k := range pushed {
+				delete(seen, k)
+			}
 			return nil
 		}
 		key := visitKey{typ: value.Type(), ptr: value.Pointer()}
 		if _, ok := seen[key]; ok {
+			for _, k := range pushed {
+				delete(seen, k)
+			}
 			return nil
 		}
 		seen[key] = struct{}{}
+		pushed = append(pushed, key)
 		value = value.Elem()
+	}
+	if len(pushed) > 0 {
+		defer func() {
+			for _, k := range pushed {
+				delete(seen, k)
+			}
+		}()
 	}
 
 	if value.CanInterface() {
@@ -113,41 +206,35 @@ func (serializer reflectSerializer) serializeStruct(value reflect.Value, opts Se
 			return nullValue
 		}
 	}
-	schema, _ := serializer.schemaForType(value.Type())
-	output := Map{}
-	for _, field := range reflect.VisibleFields(value.Type()) {
-		if isBaseModelField(field.Name) {
-			continue
-		}
-		if !field.IsExported() || field.Anonymous {
-			if field.Anonymous && field.Type == reflect.TypeOf(Model{}) {
-				if fieldValue, ok := fieldByIndexReadSafe(value, field.Index); ok {
-					serializer.serializeBaseModel(fieldValue, output, opts, seen)
-				}
-			} else if field.Anonymous && isFlattenableExtensionStruct(field.Type) {
-				if fieldValue, ok := fieldByIndexReadSafe(value, field.Index); ok {
-					serializer.serializeEmbeddedFields(fieldValue, output, opts, seen)
+	typ := value.Type()
+	schema, _ := serializer.schemaForType(typ)
+	meta := structSerializeMeta(typ)
+	output := make(Map, len(meta.fields)+3)
+	for _, field := range meta.fields {
+		switch field.kind {
+		case serializeFieldBaseModel:
+			if fieldValue, ok := fieldByIndexReadSafe(value, field.index); ok {
+				serializer.serializeBaseModel(fieldValue, output, opts, seen)
+			}
+		case serializeFieldEmbedded:
+			if fieldValue, ok := fieldByIndexReadSafe(value, field.index); ok {
+				serializer.serializeEmbeddedFields(fieldValue, output, opts, seen)
+			}
+		case serializeFieldRegular:
+			if schema != nil && !opts.ShowHidden {
+				if fieldSchema, ok := schema.FieldByGo[field.goName]; ok && fieldSchema.Hidden {
+					continue
 				}
 			}
-			continue
-		}
-		name, skip := jsonFieldName(field)
-		if skip {
-			continue
-		}
-		if schema != nil {
-			if fieldSchema, ok := schema.FieldByGo[field.Name]; ok && fieldSchema.Hidden && !opts.ShowHidden {
+			fieldValue, ok := fieldByIndexReadSafe(value, field.index)
+			if !ok {
 				continue
 			}
+			if field.omitEmpty && fieldValue.IsZero() {
+				continue
+			}
+			output[field.jsonName] = serializer.serializeValue(fieldValue, opts, seen)
 		}
-		fieldValue, ok := fieldByIndexReadSafe(value, field.Index)
-		if !ok {
-			continue
-		}
-		if isOmitEmpty(field) && fieldValue.IsZero() {
-			continue
-		}
-		output[name] = serializer.serializeValue(fieldValue, opts, seen)
 	}
 	if schema != nil {
 		serializer.serializeRelations(value, schema, output, opts, seen)
@@ -156,8 +243,16 @@ func (serializer reflectSerializer) serializeStruct(value reflect.Value, opts Se
 }
 
 func (serializer reflectSerializer) serializeBaseModel(value reflect.Value, output Map, opts SerializeOptions, seen map[visitKey]struct{}) {
-	if !value.IsValid() || value.Type() != reflect.TypeOf(Model{}) {
+	if !value.IsValid() || value.Type() != baseModelType {
 		return
+	}
+	if value.CanInterface() {
+		if m, ok := value.Interface().(Model); ok {
+			output["id"] = m.ID
+			output["created_at"] = m.CreatedAt
+			output["updated_at"] = m.UpdatedAt
+			return
+		}
 	}
 	for _, field := range []struct {
 		goName string
@@ -245,11 +340,15 @@ func (serializer reflectSerializer) serializeRelations(value reflect.Value, sche
 			output[jsonName] = serializer.serializeValue(reflect.ValueOf(loaded.one), opts, seen)
 			continue
 		}
-		items := make([]any, 0, len(loaded.many))
-		for _, item := range loaded.many {
-			items = append(items, serializer.serializeValue(reflect.ValueOf(item), opts, seen))
+		if relation.Kind == RelationHasOne || relation.Kind == RelationBelongsTo || relation.Kind == RelationDynamicBelongsTo {
+			output[jsonName] = nil
+			continue
 		}
 		if loaded.many != nil {
+			items := make([]any, 0, len(loaded.many))
+			for _, item := range loaded.many {
+				items = append(items, serializer.serializeValue(reflect.ValueOf(item), opts, seen))
+			}
 			output[jsonName] = items
 		} else {
 			output[jsonName] = nil
@@ -259,7 +358,7 @@ func (serializer reflectSerializer) serializeRelations(value reflect.Value, sche
 
 func (serializer reflectSerializer) modelState(value reflect.Value) *modelState {
 	modelField := value.FieldByName("Model")
-	if !modelField.IsValid() || !modelField.CanAddr() || modelField.Type() != reflect.TypeOf(Model{}) {
+	if !modelField.IsValid() || !modelField.CanAddr() || modelField.Type() != baseModelType {
 		return nil
 	}
 	return modelField.Addr().Interface().(*Model).relationState()
@@ -269,16 +368,39 @@ func (serializer reflectSerializer) schemaForType(typ reflect.Type) (*ModelSchem
 	for typ.Kind() == reflect.Pointer {
 		typ = typ.Elem()
 	}
+	if serializer.schemas != nil {
+		if schema, ok := serializer.schemas[typ]; ok {
+			return schema, schema != nil
+		}
+	}
 	if serializer.rt != nil && serializer.rt.Registry != nil {
 		if schema, ok := serializer.rt.Registry.GetType(typ); ok {
+			if serializer.schemas != nil {
+				serializer.schemas[typ] = schema
+			}
 			return schema, true
 		}
 	}
-	if definerType := reflect.TypeOf((*Definer)(nil)).Elem(); reflect.PointerTo(typ).Implements(definerType) || typ.Implements(definerType) {
+	if cached, ok := serializeSchemaCache.Load(typ); ok {
+		entry := cached.(*cachedParsedSchema)
+		if serializer.schemas != nil {
+			serializer.schemas[typ] = entry.schema
+		}
+		return entry.schema, entry.ok
+	}
+	if reflect.PointerTo(typ).Implements(definerInterfaceType) || typ.Implements(definerInterfaceType) {
 		schema, err := schemaParser{}.Parse(reflect.New(typ).Interface())
 		if err == nil {
+			serializeSchemaCache.Store(typ, &cachedParsedSchema{schema: schema, ok: true})
+			if serializer.schemas != nil {
+				serializer.schemas[typ] = schema
+			}
 			return schema, true
 		}
+	}
+	serializeSchemaCache.Store(typ, &cachedParsedSchema{schema: nil, ok: false})
+	if serializer.schemas != nil {
+		serializer.schemas[typ] = nil
 	}
 	return nil, false
 }

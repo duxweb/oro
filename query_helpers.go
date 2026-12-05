@@ -1240,6 +1240,7 @@ func upsertRowsWithoutReturning(ctx context.Context, db *DB, conn *Connection, s
 		Connection: spec.Connection,
 		Table:      spec.Table,
 		Where:      where,
+		UsePrimary: true,
 	})
 	if err != nil {
 		return nil, err
@@ -1383,6 +1384,7 @@ func createRowsWithoutReturning(ctx context.Context, db *DB, conn *Connection, s
 	row, err := queryFirstRow(ctx, db, QuerySpec{
 		Connection: spec.Connection,
 		Table:      spec.Table,
+		UsePrimary: true,
 		Where: []Condition{{
 			Field: primaryColumn,
 			Op:    "=",
@@ -1414,6 +1416,7 @@ func lookupCreatedRows(ctx context.Context, db *DB, conn *Connection, spec Write
 	rows, err := queryRows(ctx, db, QuerySpec{
 		Connection: spec.Connection,
 		Table:      spec.Table,
+		UsePrimary: true,
 		Where: []Condition{{
 			Field: primaryColumn,
 			Op:    "in_values",
@@ -1570,12 +1573,12 @@ func primaryColumns(ctx context.Context, conn *Connection, spec WriteSpec) ([]st
 	return columns, nil
 }
 
+func clipSlice[S ~[]E, E any](s S) S {
+	return s[:len(s):len(s)]
+}
+
 func schemaForModel[T any](db *DB) (*ModelSchema, error) {
-	var model T
-	typ := reflect.TypeOf(model)
-	if typ == nil {
-		typ = reflect.TypeOf((*T)(nil)).Elem()
-	}
+	typ := reflect.TypeFor[T]()
 	if typ.Kind() == reflect.Pointer {
 		typ = typ.Elem()
 	}
@@ -2211,14 +2214,10 @@ func isQualifiedIdentifier(name string) bool {
 }
 
 func applyModelSelectVisibility(db *DB, schema *ModelSchema, spec *QuerySpec, hiddenFields []string) error {
-	if len(hiddenFields) > 0 && len(spec.Select) == 0 {
-		if len(schema.DefaultExprs) > 0 {
-			if db == nil || db.runtime == nil || db.runtime.Config.TablePrefix == "" {
-				spec.Select = schema.DefaultExprs
-			} else {
-				spec.Select = append([]SelectExpr(nil), schema.DefaultExprs...)
-			}
-		}
+	if len(hiddenFields) > 0 && len(spec.Select) == 0 && len(schema.DefaultExprs) > 0 {
+		copied := make([]SelectExpr, len(schema.DefaultExprs), len(schema.DefaultExprs)+len(hiddenFields))
+		copy(copied, schema.DefaultExprs)
+		spec.Select = copied
 	}
 	for _, fieldName := range hiddenFields {
 		field, ok := schema.FieldByGo[fieldName]
@@ -2235,7 +2234,7 @@ func applyModelSelectVisibility(db *DB, schema *ModelSchema, spec *QuerySpec, hi
 	}
 	if len(schema.DefaultExprs) > 0 {
 		if db == nil || db.runtime == nil || db.runtime.Config.TablePrefix == "" {
-			spec.Select = schema.DefaultExprs
+			spec.Select = clipSlice(schema.DefaultExprs)
 		} else {
 			spec.Select = append([]SelectExpr(nil), schema.DefaultExprs...)
 		}

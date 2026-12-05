@@ -40,8 +40,11 @@ func TestCacheStaysBounded(t *testing.T) {
 		if got := len(cache.items); got > maxSize {
 			t.Fatalf("items exceeded maxSize: %d > %d", got, maxSize)
 		}
-		if got := len(cache.order); got > maxSize {
-			t.Fatalf("order exceeded maxSize: %d > %d", got, maxSize)
+		if got := cache.count; got > maxSize {
+			t.Fatalf("count exceeded maxSize: %d > %d", got, maxSize)
+		}
+		if got := cap(cache.ring); got != maxSize {
+			t.Fatalf("ring capacity grew: %d != %d", got, maxSize)
 		}
 	}
 	if want := inserts - maxSize; evictions != want {

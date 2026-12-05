@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 )
 
@@ -163,6 +164,7 @@ func (db *DB) Begin(ctx context.Context, opts ...TxOption) (*DB, error) {
 		connection: conn.Name,
 		tx:         tx,
 		depth:      0,
+		spSeq:      &atomic.Uint64{},
 	}
 	clone.session.connection = conn.Name
 	return &clone, nil
@@ -173,8 +175,11 @@ func (db *DB) beginNested(ctx context.Context) (*DB, error) {
 	if state == nil || state.tx == nil || state.closed {
 		return nil, &Error{Op: "begin", Kind: ErrTransactionRequired}
 	}
+	if state.spSeq == nil {
+		state.spSeq = &atomic.Uint64{}
+	}
 	nextDepth := state.depth + 1
-	name := savepointName(nextDepth)
+	name := savepointName(state.spSeq.Add(1))
 	if _, err := state.tx.ExecContext(ctx, "savepoint "+name); err != nil {
 		return nil, translateTxError(db, err)
 	}
@@ -182,6 +187,7 @@ func (db *DB) beginNested(ctx context.Context) (*DB, error) {
 	clone := *db
 	cloneState := *state
 	cloneState.depth = nextDepth
+	cloneState.savepoint = name
 	cloneState.parent = state
 	cloneState.onCommit = nil
 	clone.session.tx = &cloneState
@@ -216,7 +222,11 @@ func (db *DB) Commit(ctx context.Context) error {
 	}
 
 	if state.depth > 0 {
-		if _, err := state.tx.ExecContext(ctx, "release savepoint "+savepointName(state.depth)); err != nil {
+		spName := state.savepoint
+		if spName == "" {
+			spName = savepointName(uint64(state.depth))
+		}
+		if _, err := state.tx.ExecContext(ctx, "release savepoint "+spName); err != nil {
 			return translateTxError(db, err)
 		}
 		state.closed = true
@@ -252,19 +262,27 @@ func (db *DB) Rollback(ctx context.Context) error {
 	}
 
 	if state.depth > 0 {
-		if _, err := state.tx.ExecContext(ctx, "rollback to savepoint "+savepointName(state.depth)); err != nil {
+		spName := state.savepoint
+		if spName == "" {
+			spName = savepointName(uint64(state.depth))
+		}
+		rbCtx, cancel := rollbackContext(ctx)
+		defer cancel()
+		if _, err := state.tx.ExecContext(rbCtx, "rollback to savepoint "+spName); err != nil {
 			return translateTxError(db, err)
 		}
 		state.closed = true
 		state.onCommit = nil
-		return emitEvent(ctx, db, &Event{Name: AfterRollback, Operation: "rollback"})
+		return emitEvent(rbCtx, db, &Event{Name: AfterRollback, Operation: "rollback"})
 	}
 	if err := state.tx.Rollback(); err != nil {
 		return translateTxError(db, err)
 	}
 	state.closed = true
 	state.onCommit = nil
-	return emitEvent(ctx, db, &Event{Name: AfterRollback, Operation: "rollback"})
+	rbCtx, cancel := rollbackContext(ctx)
+	defer cancel()
+	return emitEvent(rbCtx, db, &Event{Name: AfterRollback, Operation: "rollback"})
 }
 
 // Savepoint represents a manually controlled transaction savepoint.
@@ -281,7 +299,10 @@ func (db *DB) Savepoint(ctx context.Context) (*Savepoint, error) {
 	if state == nil || state.tx == nil || state.closed {
 		return nil, &Error{Op: "savepoint", Kind: ErrTransactionRequired}
 	}
-	name := savepointName(state.depth + 1)
+	if state.spSeq == nil {
+		state.spSeq = &atomic.Uint64{}
+	}
+	name := savepointName(state.spSeq.Add(1))
 	if _, err := state.tx.ExecContext(ctx, "savepoint "+name); err != nil {
 		return nil, translateTxError(db, err)
 	}
@@ -297,7 +318,9 @@ func (savepoint *Savepoint) Rollback(ctx context.Context) error {
 	if state == nil || state.tx == nil || state.closed {
 		return &Error{Op: "savepoint.rollback", Kind: ErrTransactionRequired}
 	}
-	_, err := state.tx.ExecContext(ctx, "rollback to savepoint "+savepoint.name)
+	rbCtx, cancel := rollbackContext(ctx)
+	defer cancel()
+	_, err := state.tx.ExecContext(rbCtx, "rollback to savepoint "+savepoint.name)
 	if err != nil {
 		return translateTxError(savepoint.db, err)
 	}
@@ -346,8 +369,20 @@ func txOptionsAsOption(sqlOptions sql.TxOptions) TxOption {
 	})
 }
 
-func savepointName(depth int) string {
-	return fmt.Sprintf("oro_sp_%d", depth)
+func savepointName(seq uint64) string {
+	return fmt.Sprintf("oro_sp_%d", seq)
+}
+
+const rollbackTimeout = 5 * time.Second
+
+func rollbackContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		return context.WithTimeout(context.Background(), rollbackTimeout)
+	}
+	if ctx.Err() == nil {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
 }
 
 func isRetryableTransactionError(err error) bool {

@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/duxweb/oro/internal/fifocache"
@@ -18,34 +20,79 @@ type modelColumnMapper struct {
 	fieldKind  reflect.Kind
 }
 
+type modelScanCacheKey struct {
+	schema   *ModelSchema
+	destType reflect.Type
+	sql      string
+	columns  int
+}
+
 type cachedModelScanPlan struct {
-	mappers []modelColumnMapper
-	columns int
+	mappers     []modelColumnMapper
+	columnNames []string
+	columns     int
 }
 
 type modelScanCache struct {
-	items *fifocache.Cache[string, cachedModelScanPlan]
+	items *fifocache.Cache[modelScanCacheKey, cachedModelScanPlan]
 }
 
 func newModelScanCache(maxSize int) *modelScanCache {
 	if maxSize <= 0 {
 		return nil
 	}
-	return &modelScanCache{items: fifocache.New[string, cachedModelScanPlan](maxSize, nil)}
+	return &modelScanCache{items: fifocache.New[modelScanCacheKey, cachedModelScanPlan](maxSize, nil)}
 }
 
-func (cache *modelScanCache) get(key string) (cachedModelScanPlan, bool) {
-	if cache == nil || cache.items == nil || key == "" {
+func (cache *modelScanCache) get(key modelScanCacheKey) (cachedModelScanPlan, bool) {
+	if cache == nil || cache.items == nil || key.sql == "" {
 		return cachedModelScanPlan{}, false
 	}
 	return cache.items.Get(key)
 }
 
-func (cache *modelScanCache) set(key string, plan cachedModelScanPlan) {
-	if cache == nil || cache.items == nil || key == "" {
+func (cache *modelScanCache) set(key modelScanCacheKey, plan cachedModelScanPlan) {
+	if cache == nil || cache.items == nil || key.sql == "" {
 		return
 	}
 	cache.items.Set(key, plan)
+}
+
+type modelScanBuffer struct {
+	values []any
+	dests  []any
+}
+
+var modelScanBufferPool = sync.Pool{
+	New: func() any {
+		return &modelScanBuffer{}
+	},
+}
+
+func acquireModelScanBuffer(size int) *modelScanBuffer {
+	buf := modelScanBufferPool.Get().(*modelScanBuffer)
+	if cap(buf.values) < size {
+		buf.values = make([]any, size)
+		buf.dests = make([]any, size)
+		for i := range buf.values {
+			buf.dests[i] = &buf.values[i]
+		}
+		return buf
+	}
+	buf.values = buf.values[:size]
+	buf.dests = buf.dests[:size]
+	for i := range buf.values {
+		buf.dests[i] = &buf.values[i]
+	}
+	return buf
+}
+
+func releaseModelScanBuffer(buf *modelScanBuffer) {
+	if buf == nil {
+		return
+	}
+	clear(buf.values)
+	modelScanBufferPool.Put(buf)
 }
 
 func structRowsDirectAvailable(db *DB, spec QuerySpec) bool {
@@ -82,15 +129,16 @@ func queryStructRowsDirect[T any](ctx context.Context, db *DB, spec QuerySpec, s
 	if err != nil {
 		return nil, err
 	}
-	mappers, values, dests, err := modelScanPlan(rows, schema, destType)
+	mappers, buf, err := modelScanPlan(rows, schema, destType)
 	if err != nil {
 		return nil, err
 	}
+	defer releaseModelScanBuffer(buf)
 
 	models := make([]*T, 0, resultCapacity(spec.Limit))
 	for rows.Next() {
 		model := new(T)
-		if err := scanStructRow(rows, model, schema, mappers, values, dests); err != nil {
+		if err := scanStructRow(rows, model, schema, mappers, buf.values, buf.dests); err != nil {
 			return nil, err
 		}
 		models = append(models, model)
@@ -126,16 +174,17 @@ func createModelsDirect[T any](ctx context.Context, db *DB, conn *Connection, sp
 	if err != nil {
 		return err
 	}
-	mappers, values, dests, err := modelScanPlan(rows, schema, destType)
+	mappers, buf, err := modelScanPlan(rows, schema, destType)
 	if err != nil {
 		return err
 	}
+	defer releaseModelScanBuffer(buf)
 	index := 0
 	for rows.Next() {
 		if index >= len(models) {
 			return &Error{Op: "create", Kind: ErrScan, Model: spec.ModelName, Table: spec.Table}
 		}
-		if err := scanStructRow(rows, models[index], schema, mappers, values, dests); err != nil {
+		if err := scanStructRow(rows, models[index], schema, mappers, buf.values, buf.dests); err != nil {
 			return err
 		}
 		index++
@@ -160,15 +209,16 @@ func queryRawStructRowsDirect[T any](ctx context.Context, db *DB, raw RawSpec, t
 	if err != nil {
 		return nil, err
 	}
-	mappers, values, dests, err := modelScanPlan(rows, schema, destType)
+	mappers, buf, err := modelScanPlan(rows, schema, destType)
 	if err != nil {
 		return nil, err
 	}
+	defer releaseModelScanBuffer(buf)
 
 	models := make([]*T, 0)
 	for rows.Next() {
 		model := new(T)
-		if err := scanStructRow(rows, model, schema, mappers, values, dests); err != nil {
+		if err := scanStructRow(rows, model, schema, mappers, buf.values, buf.dests); err != nil {
 			return nil, err
 		}
 		models = append(models, model)
@@ -253,6 +303,9 @@ func openCompiledRowsWithExec(ctx context.Context, db *DB, exec ExecContext, spe
 		if conn != nil {
 			queryErr = translateQueryError(conn, queryErr)
 		}
+		if db != nil && db.runtime != nil && db.runtime.Logger != nil {
+			sqlExecutor{rt: db.runtime}.log(ctx, operation, compiled, 0, startedAt, queryErr)
+		}
 		_ = emitSQLEvent(ctx, db, spec, AfterSQL, compiled, operation, 0, time.Since(startedAt), queryErr)
 		return nil, queryErr
 	}
@@ -278,6 +331,9 @@ func (rows *modelRows) Close() error {
 	}
 	rows.closed = true
 	err := rows.Rows.Close()
+	if rows.db != nil && rows.db.runtime != nil && rows.db.runtime.Logger != nil {
+		sqlExecutor{rt: rows.db.runtime}.log(rows.ctx, rows.operation, rows.compiled, rows.count, rows.startedAt, err)
+	}
 	_ = emitSQLEvent(rows.ctx, rows.db, rows.spec, AfterSQL, rows.compiled, rows.operation, rows.count, time.Since(rows.startedAt), err)
 	rows.cancel()
 	return err
@@ -291,27 +347,30 @@ func (rows *modelRows) Next() bool {
 	return ok
 }
 
-func modelScanPlan(rows *modelRows, schema *ModelSchema, destType reflect.Type) ([]modelColumnMapper, []any, []any, error) {
+func modelScanPlan(rows *modelRows, schema *ModelSchema, destType reflect.Type) ([]modelColumnMapper, *modelScanBuffer, error) {
 	columns, err := rows.Columns()
 	if err != nil {
-		return nil, nil, nil, &Error{Op: "scan", Kind: ErrScan, Cause: err}
+		return nil, nil, &Error{Op: "scan", Kind: ErrScan, Cause: err}
 	}
 	if key, ok := modelScanPlanKey(schema, destType, rows.compiled.SQL, columns); ok {
-		if plan, ok := rows.db.runtime.ScanCache.get(key); ok {
-			values, dests := modelScanBuffers(plan.columns)
-			return plan.mappers, values, dests, nil
+		if plan, ok := rows.db.runtime.ScanCache.get(key); ok && slices.Equal(plan.columnNames, columns) {
+			return plan.mappers, acquireModelScanBuffer(plan.columns), nil
 		}
-		mappers, values, dests, err := buildModelScanPlan(rows, schema, destType, columns)
+		mappers, buf, err := buildModelScanPlan(rows, schema, destType, columns)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
-		rows.db.runtime.ScanCache.set(key, cachedModelScanPlan{mappers: mappers, columns: len(columns)})
-		return mappers, values, dests, nil
+		rows.db.runtime.ScanCache.set(key, cachedModelScanPlan{
+			mappers:     mappers,
+			columnNames: append([]string(nil), columns...),
+			columns:     len(columns),
+		})
+		return mappers, buf, nil
 	}
 	return buildModelScanPlan(rows, schema, destType, columns)
 }
 
-func buildModelScanPlan(rows *modelRows, schema *ModelSchema, destType reflect.Type, columns []string) ([]modelColumnMapper, []any, []any, error) {
+func buildModelScanPlan(rows *modelRows, schema *ModelSchema, destType reflect.Type, columns []string) ([]modelColumnMapper, *modelScanBuffer, error) {
 	columnTypes, _ := rows.ColumnTypes()
 	mappers := make([]modelColumnMapper, len(columns))
 	dtoFields := map[string]reflect.StructField(nil)
@@ -324,8 +383,7 @@ func buildModelScanPlan(rows *modelRows, schema *ModelSchema, destType reflect.T
 			mappers[index].dbType = strings.ToLower(columnTypes[index].DatabaseTypeName())
 		}
 	}
-	values, dests := modelScanBuffers(len(columns))
-	return mappers, values, dests, nil
+	return mappers, acquireModelScanBuffer(len(columns)), nil
 }
 
 func applyColumnMapper(mapper *modelColumnMapper, schema *ModelSchema, dtoFields map[string]reflect.StructField, column string) {
@@ -366,40 +424,19 @@ func structFieldsByColumn(destType reflect.Type) map[string]reflect.StructField 
 	return fields
 }
 
-func modelScanBuffers(size int) ([]any, []any) {
-	values := make([]any, size)
-	dests := make([]any, size)
-	for index := range values {
-		dests[index] = &values[index]
-	}
-	return values, dests
-}
-
-func modelScanPlanKey(schema *ModelSchema, destType reflect.Type, sql string, columns []string) (string, bool) {
+func modelScanPlanKey(schema *ModelSchema, destType reflect.Type, sql string, columns []string) (modelScanCacheKey, bool) {
 	if sql == "" || len(columns) == 0 {
-		return "", false
+		return modelScanCacheKey{}, false
 	}
-	builder := strings.Builder{}
-	if schema != nil {
-		builder.WriteString("schema:")
-		builder.WriteString(schema.Name)
-		builder.WriteByte('|')
-		builder.WriteString(schema.Table)
-	} else if destType != nil {
-		builder.WriteString("dto:")
-		builder.WriteString(destType.PkgPath())
-		builder.WriteByte('|')
-		builder.WriteString(destType.String())
-	} else {
-		return "", false
+	if schema == nil && destType == nil {
+		return modelScanCacheKey{}, false
 	}
-	builder.WriteByte('|')
-	builder.WriteString(sql)
-	for _, column := range columns {
-		builder.WriteByte('|')
-		builder.WriteString(column)
-	}
-	return builder.String(), true
+	return modelScanCacheKey{
+		schema:   schema,
+		destType: destType,
+		sql:      sql,
+		columns:  len(columns),
+	}, true
 }
 
 func scanModelRow[T any](rows *modelRows, model *T, schema *ModelSchema, mappers []modelColumnMapper, values []any, dests []any) error {
@@ -437,7 +474,7 @@ func scanStructRow(rows *modelRows, dest any, schema *ModelSchema, mappers []mod
 }
 
 func structTypeOfGeneric[T any]() (reflect.Type, error) {
-	destType := reflect.TypeOf((*T)(nil)).Elem()
+	destType := reflect.TypeFor[T]()
 	if destType.Kind() != reflect.Struct {
 		return nil, &Error{Op: "map", Kind: ErrInvalidArgument}
 	}

@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"reflect"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	internalregistry "github.com/duxweb/oro/internal/registry"
@@ -53,6 +56,8 @@ type txState struct {
 	connection string
 	tx         *sql.Tx
 	depth      int
+	savepoint  string
+	spSeq      *atomic.Uint64
 	closed     bool
 	parent     *txState
 	onCommit   []func()
@@ -210,17 +215,38 @@ func (noopSyncer) Sync(ctx context.Context, db *DB) error {
 }
 
 type Registry struct {
-	inner *internalregistry.Registry[ModelSchema]
+	inner   *internalregistry.Registry[ModelSchema]
+	mu      sync.RWMutex
+	byTable map[string]*ModelSchema
 }
 
 func NewRegistry() *Registry {
 	return &Registry{
-		inner: internalregistry.New[ModelSchema](),
+		inner:   internalregistry.New[ModelSchema](),
+		byTable: map[string]*ModelSchema{},
 	}
 }
 
 func (registry *Registry) Register(schema *ModelSchema, model any) {
 	registry.inner.Register(schema, model)
+	if schema != nil && schema.Table != "" {
+		registry.mu.Lock()
+		if registry.byTable == nil {
+			registry.byTable = map[string]*ModelSchema{}
+		}
+		registry.byTable[schema.Table] = schema
+		registry.mu.Unlock()
+	}
+}
+
+func (registry *Registry) GetTable(table string) (*ModelSchema, bool) {
+	if registry == nil || table == "" {
+		return nil, false
+	}
+	registry.mu.RLock()
+	schema, ok := registry.byTable[table]
+	registry.mu.RUnlock()
+	return schema, ok
 }
 
 func (registry *Registry) Get(model any) (*ModelSchema, bool) {
@@ -252,16 +278,11 @@ func SchemaForTable(db *DB, table string) *ModelSchema {
 	if db == nil || db.runtime == nil || db.runtime.Registry == nil || table == "" {
 		return nil
 	}
-	resolver := tableNames(db)
-	physical := resolver.Physical(table)
-	for _, schema := range db.runtime.Registry.Schemas() {
-		if schema == nil {
-			continue
-		}
-		// Physical is idempotent, so the physical comparison matches whether the
-		// caller passed a logical or an already-prefixed name; the exact logical
-		// match is a cheap fast path.
-		if schema.Table == table || resolver.Physical(schema.Table) == physical {
+	if schema, ok := db.runtime.Registry.GetTable(table); ok {
+		return schema
+	}
+	if prefix := db.runtime.Config.TablePrefix; prefix != "" && strings.HasPrefix(table, prefix) {
+		if schema, ok := db.runtime.Registry.GetTable(strings.TrimPrefix(table, prefix)); ok {
 			return schema
 		}
 	}

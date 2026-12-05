@@ -711,3 +711,11 @@ func TestCompileSchemaCreateFullTextIndex(t *testing.T) {
 		t.Fatalf("got %#v, want %q", statements, want)
 	}
 }
+
+func TestPgSQLJSONPathEscaping(t *testing.T) {
+	got := pgsqlJSONPath([]string{"normal", `a,b`, `quote"x`, `back\slash`, "NULL", ""})
+	want := `{normal,"a,b","quote\"x","back\\slash","NULL",""}`
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

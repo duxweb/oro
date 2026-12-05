@@ -197,6 +197,24 @@ func IsSafeColumnOperator(op string) bool {
 
 // NormalizeConditionOperator normalizes whitespace and case for an operator.
 func NormalizeConditionOperator(op string) string {
+	switch op {
+	case "=", "!=", "<>", "<", "<=", ">", ">=", "like", "not like", "ilike", "not ilike", "is", "is not", "in":
+		return op
+	case "LIKE":
+		return "like"
+	case "IN":
+		return "in"
+	case "ILIKE":
+		return "ilike"
+	case "IS":
+		return "is"
+	case "IS NOT":
+		return "is not"
+	case "NOT LIKE":
+		return "not like"
+	case "NOT ILIKE":
+		return "not ilike"
+	}
 	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(op))), " ")
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"sync"
+	"sync/atomic"
 )
 
 // statementCache is a bounded FIFO cache of prepared statements with reference
@@ -12,16 +13,19 @@ import (
 // it is marked and closed by the last in-flight user. This avoids both the
 // use-after-close race and leaking evicted statements.
 type statementCache struct {
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	maxSize int
 	items   map[string]*cachedStatement
-	order   []string
+	ring    []string
+	head    int
+	count   int
 }
 
 type cachedStatement struct {
 	stmt    *sql.Stmt
-	refs    int
-	evicted bool
+	refs    atomic.Int32
+	evicted atomic.Bool
+	closed  atomic.Bool
 }
 
 func newStatementCache(maxSize int) *statementCache {
@@ -31,75 +35,88 @@ func newStatementCache(maxSize int) *statementCache {
 	return &statementCache{
 		maxSize: maxSize,
 		items:   make(map[string]*cachedStatement, maxSize),
+		ring:    make([]string, maxSize),
 	}
 }
 
-// acquire returns a prepared statement and a release func that the caller MUST
-// invoke once it has finished issuing the query/exec. Returns (nil, nil, nil)
+// acquire returns a cached prepared statement entry that the caller MUST pass
+// to release once it has finished issuing the query/exec. Returns (nil, nil)
 // when the cache is disabled so callers can fall back to an unprepared call.
-func (cache *statementCache) acquire(ctx context.Context, db *sql.DB, query string) (*sql.Stmt, func(), error) {
+func (cache *statementCache) acquire(ctx context.Context, db *sql.DB, query string) (*cachedStatement, error) {
 	if cache == nil || db == nil || query == "" {
-		return nil, nil, nil
+		return nil, nil
 	}
 
-	cache.mu.Lock()
+	cache.mu.RLock()
 	if entry, ok := cache.items[query]; ok {
-		entry.refs++
-		cache.mu.Unlock()
-		return entry.stmt, cache.releaser(entry), nil
+		entry.refs.Add(1)
+		cache.mu.RUnlock()
+		return entry, nil
 	}
-	cache.mu.Unlock()
+	cache.mu.RUnlock()
 
 	stmt, err := db.PrepareContext(ctx, query)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	cache.mu.Lock()
 	if entry, ok := cache.items[query]; ok {
 		// Lost a race: another goroutine cached the same statement first.
-		entry.refs++
+		entry.refs.Add(1)
 		cache.mu.Unlock()
 		_ = stmt.Close()
-		return entry.stmt, cache.releaser(entry), nil
+		return entry, nil
 	}
-	entry := &cachedStatement{stmt: stmt, refs: 1}
-	cache.evictLocked()
+	entry := &cachedStatement{stmt: stmt}
+	entry.refs.Store(1)
+	toClose := cache.evictLocked()
 	cache.items[query] = entry
-	cache.order = append(cache.order, query)
+	tail := (cache.head + cache.count) % cache.maxSize
+	cache.ring[tail] = query
+	cache.count++
 	cache.mu.Unlock()
-	return stmt, cache.releaser(entry), nil
+
+	for _, evictedStmt := range toClose {
+		_ = evictedStmt.Close()
+	}
+	return entry, nil
 }
 
-func (cache *statementCache) releaser(entry *cachedStatement) func() {
-	return func() {
-		cache.mu.Lock()
-		entry.refs--
-		shouldClose := entry.refs <= 0 && entry.evicted
-		cache.mu.Unlock()
-		if shouldClose {
+func (cache *statementCache) release(entry *cachedStatement) {
+	if entry == nil {
+		return
+	}
+	if entry.refs.Add(-1) <= 0 && entry.evicted.Load() {
+		if entry.closed.CompareAndSwap(false, true) && entry.stmt != nil {
 			_ = entry.stmt.Close()
 		}
 	}
 }
 
-// evictLocked drops oldest entries until there is room for one more. An evicted
-// entry still in use is marked and closed later by its last releaser.
-func (cache *statementCache) evictLocked() {
-	for len(cache.items) >= cache.maxSize && len(cache.order) > 0 {
-		oldest := cache.order[0]
-		cache.order = cache.order[1:]
+// evictLocked drops oldest entries until there is room for one more and returns
+// any statements that can be closed immediately after unlocking.
+func (cache *statementCache) evictLocked() []*sql.Stmt {
+	var toClose []*sql.Stmt
+	for cache.count >= cache.maxSize && cache.maxSize > 0 {
+		oldest := cache.ring[cache.head]
+		cache.ring[cache.head] = ""
+		cache.head++
+		if cache.head == cache.maxSize {
+			cache.head = 0
+		}
+		cache.count--
 		entry, ok := cache.items[oldest]
 		if !ok {
 			continue
 		}
 		delete(cache.items, oldest)
-		if entry.refs <= 0 {
-			_ = entry.stmt.Close()
-		} else {
-			entry.evicted = true
+		entry.evicted.Store(true)
+		if entry.refs.Load() <= 0 && entry.closed.CompareAndSwap(false, true) && entry.stmt != nil {
+			toClose = append(toClose, entry.stmt)
 		}
 	}
+	return toClose
 }
 
 func (cache *statementCache) close() error {
@@ -112,7 +129,9 @@ func (cache *statementCache) close() error {
 		entries = append(entries, entry)
 	}
 	cache.items = make(map[string]*cachedStatement, cache.maxSize)
-	cache.order = nil
+	clear(cache.ring)
+	cache.head = 0
+	cache.count = 0
 	cache.mu.Unlock()
 
 	var closeErr error
@@ -120,8 +139,11 @@ func (cache *statementCache) close() error {
 		if entry == nil || entry.stmt == nil {
 			continue
 		}
-		if err := entry.stmt.Close(); err != nil && closeErr == nil {
-			closeErr = err
+		entry.evicted.Store(true)
+		if entry.closed.CompareAndSwap(false, true) {
+			if err := entry.stmt.Close(); err != nil && closeErr == nil {
+				closeErr = err
+			}
 		}
 	}
 	return closeErr

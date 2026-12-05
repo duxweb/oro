@@ -38,36 +38,37 @@ func TestStatementCacheClosesEvictedIdle(t *testing.T) {
 	ctx := context.Background()
 	cache := newStatementCache(2)
 
-	s0, rel0, err := cache.acquire(ctx, db, "select 0")
+	e0, err := cache.acquire(ctx, db, "select 0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rel0() // refs back to 0; s0 stays cached and usable
+	s0 := e0.stmt
+	cache.release(e0) // refs back to 0; s0 stays cached and usable
 	if !stmtUsable(s0) {
 		t.Fatal("s0 should still be open while cached")
 	}
 
 	// Two more distinct queries push the cache past capacity, evicting s0.
-	_, rel1, err := cache.acquire(ctx, db, "select 1")
+	e1, err := cache.acquire(ctx, db, "select 1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rel1()
-	_, rel2, err := cache.acquire(ctx, db, "select 2")
+	cache.release(e1)
+	e2, err := cache.acquire(ctx, db, "select 2")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rel2()
+	cache.release(e2)
 
 	if stmtUsable(s0) {
 		t.Fatal("evicted idle statement must be closed (statement leak)")
 	}
 
 	cache.mu.Lock()
-	items, order := len(cache.items), len(cache.order)
+	items, count, ringCap := len(cache.items), cache.count, cap(cache.ring)
 	cache.mu.Unlock()
-	if items > 2 || order > 2 {
-		t.Fatalf("cache must stay bounded by maxSize: items=%d order=%d", items, order)
+	if items > 2 || count > 2 || ringCap != 2 {
+		t.Fatalf("cache must stay bounded by maxSize: items=%d count=%d ringCap=%d", items, count, ringCap)
 	}
 }
 
@@ -79,23 +80,24 @@ func TestStatementCacheDefersCloseWhileInFlight(t *testing.T) {
 	ctx := context.Background()
 	cache := newStatementCache(1)
 
-	s0, rel0, err := cache.acquire(ctx, db, "select 0") // refs = 1, in flight
+	e0, err := cache.acquire(ctx, db, "select 0") // refs = 1, in flight
 	if err != nil {
 		t.Fatal(err)
 	}
+	s0 := e0.stmt
 
 	// A second distinct query evicts s0 while it is still referenced.
-	_, rel1, err := cache.acquire(ctx, db, "select 1")
+	e1, err := cache.acquire(ctx, db, "select 1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rel1()
+	cache.release(e1)
 
 	if !stmtUsable(s0) {
 		t.Fatal("in-flight evicted statement must stay open until released")
 	}
 
-	rel0() // last reference released -> now closed
+	cache.release(e0) // last reference released -> now closed
 	if stmtUsable(s0) {
 		t.Fatal("evicted statement must be closed after its last release")
 	}
@@ -108,16 +110,18 @@ func TestStatementCacheCloseClosesAll(t *testing.T) {
 	ctx := context.Background()
 	cache := newStatementCache(4)
 
-	s0, rel0, err := cache.acquire(ctx, db, "select 0")
+	e0, err := cache.acquire(ctx, db, "select 0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rel0()
-	s1, rel1, err := cache.acquire(ctx, db, "select 1")
+	s0 := e0.stmt
+	cache.release(e0)
+	e1, err := cache.acquire(ctx, db, "select 1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rel1()
+	s1 := e1.stmt
+	cache.release(e1)
 
 	if err := cache.close(); err != nil {
 		t.Fatal(err)

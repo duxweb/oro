@@ -2,6 +2,8 @@ package oro
 
 import (
 	"context"
+	"database/sql"
+	"sort"
 	"time"
 
 	"github.com/duxweb/oro/internal/schemameta"
@@ -102,12 +104,27 @@ func uniqueSyncSchemas(db *DB, schemas []*ModelSchema) []*ModelSchema {
 	if len(schemas) < 2 {
 		return schemas
 	}
-	merged := make(map[string]*ModelSchema, len(schemas))
-	order := make([]string, 0, len(schemas))
+	sorted := make([]*ModelSchema, 0, len(schemas))
 	for _, schema := range schemas {
-		if schema == nil {
-			continue
+		if schema != nil {
+			sorted = append(sorted, schema)
 		}
+	}
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].Connection != sorted[j].Connection {
+			return sorted[i].Connection < sorted[j].Connection
+		}
+		if sorted[i].ShardGroup != sorted[j].ShardGroup {
+			return sorted[i].ShardGroup < sorted[j].ShardGroup
+		}
+		if sorted[i].Table != sorted[j].Table {
+			return sorted[i].Table < sorted[j].Table
+		}
+		return sorted[i].Name < sorted[j].Name
+	})
+	merged := make(map[string]*ModelSchema, len(sorted))
+	order := make([]string, 0, len(sorted))
+	for _, schema := range sorted {
 		key := schema.Connection + "|" + schema.ShardGroup + "|" + tableNames(db).Physical(schema.Table)
 		if existing := merged[key]; existing != nil {
 			mergeSyncSchema(existing, schema)
@@ -117,6 +134,7 @@ func uniqueSyncSchemas(db *DB, schemas []*ModelSchema) []*ModelSchema {
 		merged[key] = copied
 		order = append(order, key)
 	}
+	sort.Strings(order)
 	out := make([]*ModelSchema, 0, len(order))
 	for _, key := range order {
 		out = append(out, merged[key])
@@ -265,6 +283,21 @@ func loadSchemaSnapshot(ctx context.Context, exec ExecContext, executor Executor
 }
 
 func saveSchemaSnapshot(ctx context.Context, exec ExecContext, executor Executor, dialect Dialect, snapshotTable string, model string, table TableSpec) error {
+	if sqlDB, ok := exec.(*sql.DB); ok {
+		tx, err := sqlDB.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if err := writeSchemaSnapshot(ctx, tx, executor, dialect, snapshotTable, model, table); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		return tx.Commit()
+	}
+	return writeSchemaSnapshot(ctx, exec, executor, dialect, snapshotTable, model, table)
+}
+
+func writeSchemaSnapshot(ctx context.Context, exec ExecContext, executor Executor, dialect Dialect, snapshotTable string, model string, table TableSpec) error {
 	if _, err := executor.Exec(ctx, exec, schemasnapshot.DeleteSQL(dialect, snapshotTable, model)); err != nil {
 		return err
 	}

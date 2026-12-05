@@ -75,6 +75,7 @@ func (inspector inspector) Indexes(ctx context.Context, table string) ([]oro.Ind
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 
 	type indexRow struct {
 		name   string

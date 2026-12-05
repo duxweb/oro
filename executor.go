@@ -26,7 +26,15 @@ func (executor sqlExecutor) Query(ctx context.Context, exec ExecContext, compile
 
 	compiled.Args = normalizeTimeArgsUTC(compiled.Args)
 	startedAt := time.Now()
-	rows, err := querier.QueryContext(ctx, compiled.SQL, compiled.Args...)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if runner, isRunner := exec.(sqlRunner); isRunner {
+		rows, err = runner.queryContext(ctx, compiled.SQL, compiled.Args)
+	} else {
+		rows, err = querier.QueryContext(ctx, compiled.SQL, compiled.Args...)
+	}
 	if err != nil {
 		executor.log(ctx, "query", compiled, 0, startedAt, err)
 		return nil, &Error{Op: "query", Kind: err, SQL: compiled.SQL, Args: compiled.Args, Cause: err}
@@ -55,7 +63,15 @@ func (executor sqlExecutor) Exec(ctx context.Context, exec ExecContext, compiled
 
 	compiled.Args = normalizeTimeArgsUTC(compiled.Args)
 	startedAt := time.Now()
-	result, err := execer.ExecContext(ctx, compiled.SQL, compiled.Args...)
+	var (
+		result sql.Result
+		err    error
+	)
+	if runner, isRunner := exec.(sqlRunner); isRunner {
+		result, err = runner.execContext(ctx, compiled.SQL, compiled.Args)
+	} else {
+		result, err = execer.ExecContext(ctx, compiled.SQL, compiled.Args...)
+	}
 	if err != nil {
 		executor.log(ctx, "exec", compiled, 0, startedAt, err)
 		return ExecResult{}, &Error{Op: "exec", Kind: err, SQL: compiled.SQL, Args: compiled.Args, Cause: err}

@@ -142,7 +142,7 @@ func (manager *ConnectionManager) PickRead(conn *Connection) *sql.DB {
 	return conn.Reads[int((next-1)%uint64(len(conn.Reads)))]
 }
 
-func (conn *Connection) statement(ctx context.Context, db *sql.DB, query string) (*sql.Stmt, func(), error) {
+func (conn *Connection) acquireStatement(ctx context.Context, db *sql.DB, query string) (*statementCache, *cachedStatement, error) {
 	if conn == nil || db == nil || conn.stmts == nil {
 		return nil, nil, nil
 	}
@@ -150,7 +150,8 @@ func (conn *Connection) statement(ctx context.Context, db *sql.DB, query string)
 	if cache == nil {
 		return nil, nil, nil
 	}
-	return cache.acquire(ctx, db, query)
+	entry, err := cache.acquire(ctx, db, query)
+	return cache, entry, err
 }
 
 func (conn *Connection) closeStatements() error {

@@ -16,7 +16,7 @@ type TableQuery struct {
 // Where adds AND conditions to the table query.
 func (query *TableQuery) Where(field any, args ...any) *TableQuery {
 	clone := *query
-	conditions, err := appendWhereCondition(clone.spec.Where, "and", field, args...)
+	conditions, err := appendWhereCondition(clipSlice(clone.spec.Where), "and", field, args...)
 	if err != nil {
 		clone.spec.SelectErr = err
 		return &clone
@@ -28,7 +28,7 @@ func (query *TableQuery) Where(field any, args ...any) *TableQuery {
 // OrWhere adds OR conditions to the table query.
 func (query *TableQuery) OrWhere(field any, args ...any) *TableQuery {
 	clone := *query
-	conditions, err := appendWhereCondition(clone.spec.Where, "or", field, args...)
+	conditions, err := appendWhereCondition(clipSlice(clone.spec.Where), "or", field, args...)
 	if err != nil {
 		clone.spec.SelectErr = err
 		return &clone
@@ -44,7 +44,7 @@ func (query *TableQuery) WhereGroup(fn func(w *WhereBuilder)) *TableQuery {
 	if condition.Op == "empty_group" {
 		return &clone
 	}
-	clone.spec.Where = append(clone.spec.Where, condition)
+	clone.spec.Where = append(clipSlice(clone.spec.Where), condition)
 	return &clone
 }
 
@@ -55,7 +55,7 @@ func (query *TableQuery) OrWhereGroup(fn func(w *WhereBuilder)) *TableQuery {
 	if condition.Op == "empty_group" {
 		return &clone
 	}
-	clone.spec.Where = append(clone.spec.Where, condition)
+	clone.spec.Where = append(clipSlice(clone.spec.Where), condition)
 	return &clone
 }
 
@@ -70,28 +70,28 @@ func (query *TableQuery) WhereWhen(condition bool, fn func(w *WhereBuilder)) *Ta
 // WhereRaw adds a raw SQL WHERE fragment with bound arguments.
 func (query *TableQuery) WhereRaw(sql string, args ...any) *TableQuery {
 	clone := *query
-	clone.spec.Where = append(clone.spec.Where, withBool("and", RawCondition(sql, args...)))
+	clone.spec.Where = append(clipSlice(clone.spec.Where), withBool("and", RawCondition(sql, args...)))
 	return &clone
 }
 
 // WhereColumn compares two columns in the WHERE clause.
 func (query *TableQuery) WhereColumn(left string, args ...string) *TableQuery {
 	clone := *query
-	clone.spec.Where = append(clone.spec.Where, withBool("and", buildColumnCondition(left, args...)))
+	clone.spec.Where = append(clipSlice(clone.spec.Where), withBool("and", buildColumnCondition(left, args...)))
 	return &clone
 }
 
 // WhereIn adds an IN subquery condition.
 func (query *TableQuery) WhereIn(field string, source QuerySource) *TableQuery {
 	clone := *query
-	clone.spec.Where = append(clone.spec.Where, withBool("and", buildInCondition(field, source)))
+	clone.spec.Where = append(clipSlice(clone.spec.Where), withBool("and", buildInCondition(field, source)))
 	return &clone
 }
 
 // WhereExists adds an EXISTS subquery condition.
 func (query *TableQuery) WhereExists(source QuerySource) *TableQuery {
 	clone := *query
-	clone.spec.Where = append(clone.spec.Where, withBool("and", buildExistsCondition(source)))
+	clone.spec.Where = append(clipSlice(clone.spec.Where), withBool("and", buildExistsCondition(source)))
 	return &clone
 }
 
@@ -103,7 +103,7 @@ func (query *TableQuery) Select(items ...any) *TableQuery {
 		clone.spec.SelectErr = err
 		return &clone
 	}
-	clone.spec.Select = append(clone.spec.Select, exprs...)
+	clone.spec.Select = append(clipSlice(clone.spec.Select), exprs...)
 	return &clone
 }
 
@@ -142,7 +142,7 @@ func (query *TableQuery) CacheKey(key string) *TableQuery {
 // CacheTags adds cache invalidation tags.
 func (query *TableQuery) CacheTags(tags ...string) *TableQuery {
 	clone := *query
-	clone.spec.Cache.Tags = append(clone.spec.Cache.Tags, tags...)
+	clone.spec.Cache.Tags = append(clipSlice(clone.spec.Cache.Tags), tags...)
 	return &clone
 }
 
@@ -156,42 +156,42 @@ func (query *TableQuery) Timeout(timeout time.Duration) *TableQuery {
 // Join adds an inner join.
 func (query *TableQuery) Join(source any, fn func(j *Join)) *TableQuery {
 	clone := *query
-	clone.spec.Joins = append(clone.spec.Joins, buildJoin(JoinInner, source, fn))
+	clone.spec.Joins = append(clipSlice(clone.spec.Joins), buildJoin(JoinInner, source, fn))
 	return &clone
 }
 
 // LeftJoin adds a left join.
 func (query *TableQuery) LeftJoin(source any, fn func(j *Join)) *TableQuery {
 	clone := *query
-	clone.spec.Joins = append(clone.spec.Joins, buildJoin(JoinLeft, source, fn))
+	clone.spec.Joins = append(clipSlice(clone.spec.Joins), buildJoin(JoinLeft, source, fn))
 	return &clone
 }
 
 // RightJoin adds a right join.
 func (query *TableQuery) RightJoin(source any, fn func(j *Join)) *TableQuery {
 	clone := *query
-	clone.spec.Joins = append(clone.spec.Joins, buildJoin(JoinRight, source, fn))
+	clone.spec.Joins = append(clipSlice(clone.spec.Joins), buildJoin(JoinRight, source, fn))
 	return &clone
 }
 
 // FullJoin adds a full join.
 func (query *TableQuery) FullJoin(source any, fn func(j *Join)) *TableQuery {
 	clone := *query
-	clone.spec.Joins = append(clone.spec.Joins, buildJoin(JoinFull, source, fn))
+	clone.spec.Joins = append(clipSlice(clone.spec.Joins), buildJoin(JoinFull, source, fn))
 	return &clone
 }
 
 // CrossJoin adds a cross join.
 func (query *TableQuery) CrossJoin(table string) *TableQuery {
 	clone := *query
-	clone.spec.Joins = append(clone.spec.Joins, buildJoin(JoinCross, table, nil))
+	clone.spec.Joins = append(clipSlice(clone.spec.Joins), buildJoin(JoinCross, table, nil))
 	return &clone
 }
 
 // JoinRaw adds a raw join fragment.
 func (query *TableQuery) JoinRaw(sql string, args ...any) *TableQuery {
 	clone := *query
-	clone.spec.Joins = append(clone.spec.Joins, JoinAST{
+	clone.spec.Joins = append(clipSlice(clone.spec.Joins), JoinAST{
 		Raw: &RawSpec{SQL: sql, Args: args},
 	})
 	return &clone
@@ -200,28 +200,28 @@ func (query *TableQuery) JoinRaw(sql string, args ...any) *TableQuery {
 // OrderBy orders by columns ascending.
 func (query *TableQuery) OrderBy(fields ...string) *TableQuery {
 	clone := *query
-	clone.spec.Order = append(clone.spec.Order, orderExprs(false, fields)...)
+	clone.spec.Order = append(clipSlice(clone.spec.Order), orderExprs(false, fields)...)
 	return &clone
 }
 
 // OrderByDesc orders by columns descending.
 func (query *TableQuery) OrderByDesc(fields ...string) *TableQuery {
 	clone := *query
-	clone.spec.Order = append(clone.spec.Order, orderExprs(true, fields)...)
+	clone.spec.Order = append(clipSlice(clone.spec.Order), orderExprs(true, fields)...)
 	return &clone
 }
 
 // OrderByRaw adds a raw ORDER BY expression.
 func (query *TableQuery) OrderByRaw(sql string, args ...any) *TableQuery {
 	clone := *query
-	clone.spec.Order = append(clone.spec.Order, OrderExpr{Expr: sql, Raw: true, Args: args})
+	clone.spec.Order = append(clipSlice(clone.spec.Order), OrderExpr{Expr: sql, Raw: true, Args: args})
 	return &clone
 }
 
 // GroupBy groups results by columns.
 func (query *TableQuery) GroupBy(fields ...string) *TableQuery {
 	clone := *query
-	clone.spec.Group = append(clone.spec.Group, fields...)
+	clone.spec.Group = append(clipSlice(clone.spec.Group), fields...)
 	return &clone
 }
 
@@ -233,35 +233,35 @@ func (query *TableQuery) Having(field string, args ...any) *TableQuery {
 		clone.spec.SelectErr = err
 		return &clone
 	}
-	clone.spec.Having = append(clone.spec.Having, conditionsWithBool("and", conditions)...)
+	clone.spec.Having = append(clipSlice(clone.spec.Having), conditionsWithBool("and", conditions)...)
 	return &clone
 }
 
 // HavingColumn compares two columns in the HAVING clause.
 func (query *TableQuery) HavingColumn(left string, args ...string) *TableQuery {
 	clone := *query
-	clone.spec.Having = append(clone.spec.Having, withBool("and", buildColumnCondition(left, args...)))
+	clone.spec.Having = append(clipSlice(clone.spec.Having), withBool("and", buildColumnCondition(left, args...)))
 	return &clone
 }
 
 // HavingIn adds an IN subquery to the HAVING clause.
 func (query *TableQuery) HavingIn(field string, source QuerySource) *TableQuery {
 	clone := *query
-	clone.spec.Having = append(clone.spec.Having, withBool("and", buildInCondition(field, source)))
+	clone.spec.Having = append(clipSlice(clone.spec.Having), withBool("and", buildInCondition(field, source)))
 	return &clone
 }
 
 // HavingExists adds an EXISTS subquery to the HAVING clause.
 func (query *TableQuery) HavingExists(source QuerySource) *TableQuery {
 	clone := *query
-	clone.spec.Having = append(clone.spec.Having, withBool("and", buildExistsCondition(source)))
+	clone.spec.Having = append(clipSlice(clone.spec.Having), withBool("and", buildExistsCondition(source)))
 	return &clone
 }
 
 // HavingRaw adds a raw HAVING fragment with bound arguments.
 func (query *TableQuery) HavingRaw(sql string, args ...any) *TableQuery {
 	clone := *query
-	clone.spec.Having = append(clone.spec.Having, withBool("and", RawCondition(sql, args...)))
+	clone.spec.Having = append(clipSlice(clone.spec.Having), withBool("and", RawCondition(sql, args...)))
 	return &clone
 }
 

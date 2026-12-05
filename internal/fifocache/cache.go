@@ -3,10 +3,12 @@ package fifocache
 import "sync"
 
 type Cache[K comparable, V any] struct {
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	maxSize int
 	items   map[K]V
-	order   []K
+	ring    []K
+	head    int
+	count   int
 	onEvict func(V)
 }
 
@@ -17,6 +19,7 @@ func New[K comparable, V any](maxSize int, onEvict func(V)) *Cache[K, V] {
 	return &Cache[K, V]{
 		maxSize: maxSize,
 		items:   make(map[K]V, maxSize),
+		ring:    make([]K, maxSize),
 		onEvict: onEvict,
 	}
 }
@@ -26,9 +29,9 @@ func (cache *Cache[K, V]) Get(key K) (V, bool) {
 	if cache == nil {
 		return zero, false
 	}
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
+	cache.mu.RLock()
 	value, ok := cache.items[key]
+	cache.mu.RUnlock()
 	return value, ok
 }
 
@@ -37,8 +40,12 @@ func (cache *Cache[K, V]) Set(key K, value V) {
 		return
 	}
 	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	cache.setLocked(key, value)
+	evicted, hasEvicted := cache.setLocked(key, value)
+	onEvict := cache.onEvict
+	cache.mu.Unlock()
+	if hasEvicted && onEvict != nil {
+		onEvict(evicted)
+	}
 }
 
 func (cache *Cache[K, V]) SetIfAbsent(key K, value V) (V, bool) {
@@ -47,11 +54,16 @@ func (cache *Cache[K, V]) SetIfAbsent(key K, value V) (V, bool) {
 		return zero, false
 	}
 	cache.mu.Lock()
-	defer cache.mu.Unlock()
 	if existing, ok := cache.items[key]; ok {
+		cache.mu.Unlock()
 		return existing, true
 	}
-	cache.setLocked(key, value)
+	evicted, hasEvicted := cache.setLocked(key, value)
+	onEvict := cache.onEvict
+	cache.mu.Unlock()
+	if hasEvicted && onEvict != nil {
+		onEvict(evicted)
+	}
 	return value, false
 }
 
@@ -60,29 +72,44 @@ func (cache *Cache[K, V]) Clear() []V {
 		return nil
 	}
 	cache.mu.Lock()
-	defer cache.mu.Unlock()
 	values := make([]V, 0, len(cache.items))
 	for _, value := range cache.items {
 		values = append(values, value)
 	}
 	cache.items = make(map[K]V, cache.maxSize)
-	cache.order = nil
+	clear(cache.ring)
+	cache.head = 0
+	cache.count = 0
+	cache.mu.Unlock()
 	return values
 }
 
-func (cache *Cache[K, V]) setLocked(key K, value V) {
+func (cache *Cache[K, V]) setLocked(key K, value V) (V, bool) {
+	var zero V
 	if _, ok := cache.items[key]; ok {
 		cache.items[key] = value
-		return
+		return zero, false
 	}
-	if len(cache.items) >= cache.maxSize && len(cache.order) > 0 {
-		oldest := cache.order[0]
-		cache.order = cache.order[1:]
-		if oldValue, ok := cache.items[oldest]; ok && cache.onEvict != nil {
-			cache.onEvict(oldValue)
+	var evicted V
+	hasEvicted := false
+	if cache.count >= cache.maxSize && cache.maxSize > 0 {
+		oldest := cache.ring[cache.head]
+		var zeroKey K
+		cache.ring[cache.head] = zeroKey
+		cache.head++
+		if cache.head == cache.maxSize {
+			cache.head = 0
+		}
+		cache.count--
+		if oldValue, ok := cache.items[oldest]; ok {
+			evicted = oldValue
+			hasEvicted = true
 		}
 		delete(cache.items, oldest)
 	}
 	cache.items[key] = value
-	cache.order = append(cache.order, key)
+	tail := (cache.head + cache.count) % cache.maxSize
+	cache.ring[tail] = key
+	cache.count++
+	return evicted, hasEvicted
 }
