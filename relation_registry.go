@@ -5,6 +5,13 @@ import "reflect"
 var relationType = reflect.TypeOf(Relation{})
 
 func registerModelRelations(registry *Registry, model any, schema *ModelSchema) error {
+	if err := attachModelRelations(model, schema); err != nil {
+		return err
+	}
+	return validateSchemaRelations(registry, schema)
+}
+
+func attachModelRelations(model any, schema *ModelSchema) error {
 	relations, err := scanModelRelations(model)
 	if err != nil {
 		return err
@@ -24,7 +31,7 @@ func registerModelRelations(registry *Registry, model any, schema *ModelSchema) 
 		relation.SourceTable = schema.Table
 		schema.Relations = append(schema.Relations, relation)
 	}
-	return validateSchemaRelations(registry, schema)
+	return nil
 }
 
 func scanModelRelations(model any) ([]RelationSchema, error) {

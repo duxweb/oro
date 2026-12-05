@@ -261,6 +261,10 @@ func (registry *Registry) GetIdentifier(identifier string) (*ModelSchema, bool) 
 	return registry.inner.GetIdentifier(identifier)
 }
 
+func (registry *Registry) GetQualified(pkgPath string, name string) (*ModelSchema, bool) {
+	return registry.inner.GetQualified(pkgPath, name)
+}
+
 func (registry *Registry) TypeForSchema(target *ModelSchema) (reflect.Type, bool) {
 	return registry.inner.TypeFor(func(schema *ModelSchema) bool {
 		if schema == target || (schema.Name == target.Name && schema.Table == target.Table) {

@@ -169,10 +169,17 @@ func (extension extension) ApplyQuery(ctx context.Context, db *oro.DB, spec *oro
 }
 
 func (extension extension) ApplyWrite(ctx context.Context, db *oro.DB, spec *oro.WriteSpec) error {
-	if db == nil || spec == nil || spec.Model == nil {
+	if db == nil || spec == nil {
 		return nil
 	}
-	fields := oro.TenantFieldsForSchema(extension.config.Fields, spec.Model)
+	model := spec.Model
+	if model == nil && spec.Table != "" {
+		model = oro.SchemaForTable(db, spec.Table)
+	}
+	if model == nil {
+		return nil
+	}
+	fields := oro.TenantFieldsForSchema(extension.config.Fields, model)
 	if len(fields) == 0 {
 		return nil
 	}
@@ -181,17 +188,17 @@ func (extension extension) ApplyWrite(ctx context.Context, db *oro.DB, spec *oro
 		return err
 	}
 	if !ok {
-		return &oro.Error{Op: "tenant", Kind: oro.ErrTenantRequired, Model: spec.Model.Name}
+		return &oro.Error{Op: "tenant", Kind: oro.ErrTenantRequired, Model: model.Name}
 	}
 	for rowIndex := range spec.Values {
 		for _, fieldName := range fields {
 			value, ok := values[fieldName]
 			if !ok {
-				return &oro.Error{Op: "tenant", Kind: oro.ErrTenantRequired, Model: spec.Model.Name, Field: fieldName}
+				return &oro.Error{Op: "tenant", Kind: oro.ErrTenantRequired, Model: model.Name, Field: fieldName}
 			}
-			field, ok := spec.Model.FieldByGo[fieldName]
+			field, ok := model.FieldByGo[fieldName]
 			if !ok {
-				return &oro.Error{Op: "tenant", Kind: oro.ErrUnknownTenant, Model: spec.Model.Name, Field: fieldName}
+				return &oro.Error{Op: "tenant", Kind: oro.ErrUnknownTenant, Model: model.Name, Field: fieldName}
 			}
 			spec.Values[rowIndex][field.Column] = value
 		}

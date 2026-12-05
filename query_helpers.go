@@ -1441,11 +1441,17 @@ func createdPrimaryValues(conn *Connection, values []Map, primaryColumn string, 
 		return ids, nil
 	}
 	if result.HasLastInsertID && result.LastInsertID > 0 && len(values) > 0 {
+		if result.RowsAffected > 0 && result.RowsAffected != int64(len(values)) {
+			return nil, &Error{Op: "create", Kind: ErrScan, Field: primaryColumn}
+		}
 		ids := make([]any, 0, len(values))
 		startID := result.LastInsertID
 		switch conn.Dialect.Name() {
 		case "sqlite":
 			startID = result.LastInsertID - int64(len(values)) + 1
+			if startID <= 0 {
+				return nil, &Error{Op: "create", Kind: ErrScan, Field: primaryColumn}
+			}
 		}
 		for index := range values {
 			ids = append(ids, startID+int64(index))
@@ -1592,6 +1598,9 @@ func schemaForModel[T any](db *DB) (*ModelSchema, error) {
 	modelValue := reflect.New(typ).Interface()
 	schema, err := db.runtime.SchemaParser.Parse(modelValue)
 	if err != nil {
+		return nil, err
+	}
+	if err := attachModelRelations(modelValue, schema); err != nil {
 		return nil, err
 	}
 	if db.runtime.Registry != nil {
@@ -2009,14 +2018,13 @@ func convertModelBasicCondition(schema *ModelSchema, condition Condition, opName
 		if !ok {
 			return Condition{}, &Error{Op: opName, Kind: ErrInvalidArgument, Model: schema.Name, Field: condition.Field}
 		}
-		if isQualifiedIdentifier(condition.Field) {
-			return condition, nil
+		if !isQualifiedIdentifier(condition.Field) {
+			field, ok := schema.FieldByGo[condition.Field]
+			if !ok {
+				return Condition{}, &Error{Op: opName, Kind: ErrUnknownField, Model: schema.Name, Field: condition.Field}
+			}
+			condition.Field = field.Column
 		}
-		field, ok := schema.FieldByGo[condition.Field]
-		if !ok {
-			return Condition{}, &Error{Op: opName, Kind: ErrUnknownField, Model: schema.Name, Field: condition.Field}
-		}
-		condition.Field = field.Column
 		if columnCondition.Right != "" && !isQualifiedIdentifier(columnCondition.Right) {
 			rightField, ok := schema.FieldByGo[columnCondition.Right]
 			if !ok {

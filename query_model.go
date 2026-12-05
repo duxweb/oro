@@ -908,11 +908,8 @@ func (query *ModelQuery[T]) CreateMany(ctx context.Context, models []*T, options
 	}
 	applyState := Map{}
 	if !query.canBatchCreate(models) {
-		created, err := query.createManyOneByOne(ctx, spec, schema, models, options...)
+		created, err := query.createManyOneByOne(ctx, spec, schema, models, applyState, options...)
 		if err != nil {
-			return nil, err
-		}
-		if err := applyModelAfterWriteWithState(ctx, query, schema, &spec, nil, created, int64(len(created)), applyState); err != nil {
 			return nil, err
 		}
 		ids, err := primaryValuesFromModels(schema, created)
@@ -925,9 +922,14 @@ func (query *ModelQuery[T]) CreateMany(ctx context.Context, models []*T, options
 	var result *CreateResult
 	err = query.runModelWrite(ctx, spec, func(txQuery *ModelQuery[T]) error {
 		createdResult, ok, err := txQuery.createManyBatchFast(ctx, spec, schema, models, writeOptions)
-		if err != nil || ok {
-			result = createdResult
+		if err != nil {
 			return err
+		}
+		if ok {
+			if err := applyModelAfterWriteWithState(ctx, txQuery, schema, &spec, nil, models, createdResult.RowsAffected, applyState); err != nil {
+				return err
+			}
+			result = createdResult
 		}
 		return nil
 	})
@@ -935,20 +937,14 @@ func (query *ModelQuery[T]) CreateMany(ctx context.Context, models []*T, options
 		return nil, err
 	}
 	if result != nil {
-		if err := applyModelAfterWriteWithState(ctx, query, schema, &spec, nil, models, result.RowsAffected, applyState); err != nil {
-			return nil, err
-		}
 		return result, nil
 	}
-	created, err := query.createManyBatch(ctx, spec, schema, models, options...)
+	created, err := query.createManyBatch(ctx, spec, schema, models, applyState, options...)
 	if err != nil {
 		return nil, err
 	}
 	ids, err := primaryValuesFromModels(schema, created)
 	if err != nil {
-		return nil, err
-	}
-	if err := applyModelAfterWriteWithState(ctx, query, schema, &spec, nil, created, int64(len(created)), applyState); err != nil {
 		return nil, err
 	}
 	return createResultFromIDs(primaryResultKey(schema), ids, int64(len(created))), nil
@@ -968,26 +964,20 @@ func (query *ModelQuery[T]) CreateManyResult(ctx context.Context, models []*T, o
 	}
 	applyState := Map{}
 	if !query.canBatchCreate(models) {
-		created, err := query.createManyOneByOne(ctx, spec, schema, models, options...)
+		created, err := query.createManyOneByOne(ctx, spec, schema, models, applyState, options...)
 		if err != nil {
-			return nil, err
-		}
-		if err := applyModelAfterWriteWithState(ctx, query, schema, &spec, nil, created, int64(len(created)), applyState); err != nil {
 			return nil, err
 		}
 		return created, nil
 	}
-	created, err := query.createManyBatch(ctx, spec, schema, models, options...)
+	created, err := query.createManyBatch(ctx, spec, schema, models, applyState, options...)
 	if err != nil {
-		return nil, err
-	}
-	if err := applyModelAfterWriteWithState(ctx, query, schema, &spec, nil, created, int64(len(created)), applyState); err != nil {
 		return nil, err
 	}
 	return created, nil
 }
 
-func (query *ModelQuery[T]) createManyOneByOne(ctx context.Context, spec QuerySpec, schema *ModelSchema, models []*T, options ...WriteOption) ([]*T, error) {
+func (query *ModelQuery[T]) createManyOneByOne(ctx context.Context, spec QuerySpec, schema *ModelSchema, models []*T, applyState Map, options ...WriteOption) ([]*T, error) {
 	createdModels := make([]*T, 0, len(models))
 	err := query.runModelWrite(ctx, spec, func(txQuery *ModelQuery[T]) error {
 		for _, model := range models {
@@ -1000,12 +990,12 @@ func (query *ModelQuery[T]) createManyOneByOne(ctx context.Context, spec QuerySp
 			}
 			createdModels = append(createdModels, created)
 		}
-		return nil
+		return applyModelAfterWriteWithState(ctx, txQuery, schema, &spec, nil, createdModels, int64(len(createdModels)), applyState)
 	})
 	return createdModels, err
 }
 
-func (query *ModelQuery[T]) createManyBatch(ctx context.Context, spec QuerySpec, schema *ModelSchema, models []*T, options ...WriteOption) ([]*T, error) {
+func (query *ModelQuery[T]) createManyBatch(ctx context.Context, spec QuerySpec, schema *ModelSchema, models []*T, applyState Map, options ...WriteOption) ([]*T, error) {
 	writeOptions := applyWriteOptions(options)
 	createdModels := make([]*T, len(models))
 	err := query.runModelWrite(ctx, spec, func(txQuery *ModelQuery[T]) error {
@@ -1015,7 +1005,7 @@ func (query *ModelQuery[T]) createManyBatch(ctx context.Context, spec QuerySpec,
 				return err
 			}
 			copy(createdModels, models)
-			return nil
+			return applyModelAfterWriteWithState(ctx, txQuery, schema, &spec, nil, createdModels, int64(len(createdModels)), applyState)
 		}
 		rows := make([]Map, 0, len(models))
 		for _, model := range models {
@@ -1033,13 +1023,13 @@ func (query *ModelQuery[T]) createManyBatch(ctx context.Context, spec QuerySpec,
 		}
 		if !mapsHaveSameKeys(rows) {
 			for index, model := range models {
-				created, err := txQuery.createWithSpec(ctx, spec, schema, model, options...)
+				created, err := txQuery.createWithSpecAndState(ctx, spec, schema, model, Map{"__oro_batch_item": true}, options...)
 				if err != nil {
 					return err
 				}
 				createdModels[index] = created
 			}
-			return nil
+			return applyModelAfterWriteWithState(ctx, txQuery, schema, &spec, nil, createdModels, int64(len(createdModels)), applyState)
 		}
 		offset := 0
 		for _, chunk := range chunkMapsForCreate(rows, createBatchSize(tx.runtime.Config, writeOptions)) {
@@ -1080,7 +1070,7 @@ func (query *ModelQuery[T]) createManyBatch(ctx context.Context, spec QuerySpec,
 			}
 			offset += len(chunk)
 		}
-		return nil
+		return applyModelAfterWriteWithState(ctx, txQuery, schema, &spec, nil, createdModels, int64(len(createdModels)), applyState)
 	})
 	if err != nil {
 		return nil, err
@@ -1163,7 +1153,7 @@ func canCreateModelsExec(db *DB, spec QuerySpec, schema *ModelSchema, options wr
 	}
 	primaryColumn := schema.PrimaryColumns[0]
 	explicitPrimary := allRowsHavePrimary(rows, primaryColumn)
-	if !explicitPrimary && conn.Dialect.Name() == "pgsql" {
+	if !explicitPrimary && conn.Dialect.Capabilities().Returning {
 		return false
 	}
 	first := rows[0]
@@ -1283,12 +1273,9 @@ func (query *ModelQuery[T]) UpsertMany(ctx context.Context, models []*T, options
 			}
 			affected += result
 		}
-		return nil
+		return applyModelAfterWrite(ctx, txQuery, schema, &spec, nil, models, affected)
 	})
 	if err != nil {
-		return 0, err
-	}
-	if err := applyModelAfterWrite(ctx, query, schema, &spec, nil, models, affected); err != nil {
 		return 0, err
 	}
 	return affected, nil
@@ -1314,31 +1301,18 @@ func buildModelUpsertRows[T any](ctx context.Context, query *ModelQuery[T], spec
 
 // Find returns a model by primary key.
 func (query *ModelQuery[T]) Find(ctx context.Context, id any) (*T, error) {
-	spec, schema, err := modelQuerySpec(ctx, query)
+	schema, err := schemaForModel[T](query.db)
 	if err != nil {
 		return nil, err
 	}
 	if len(schema.Primary) != 1 {
 		return nil, &Error{Op: "find", Kind: ErrInvalidArgument, Model: schema.Name}
 	}
-	primaryField := schema.FieldByGo[schema.Primary[0]]
-	spec.Where = append(spec.Where, Condition{Field: primaryField.Column, Op: "=", Value: id})
-
-	row, err := queryFirstRowPrepared(ctx, query.db, spec)
-	if err != nil || row == nil {
-		return nil, err
+	target := query.Where(schema.Primary[0], id)
+	if target.allShards && len(target.spec.Order) == 0 {
+		target = target.OrderBy(schema.Primary[0])
 	}
-	model := new(T)
-	if err := query.db.runtime.Mapper.MapModel(schema, row, model); err != nil {
-		return nil, err
-	}
-	if err := query.afterFind(ctx, schema, model); err != nil {
-		return nil, err
-	}
-	if err := query.afterApply(ctx, schema, model); err != nil {
-		return nil, err
-	}
-	return model, nil
+	return target.First(ctx)
 }
 
 // Count returns the number of matching rows or groups.

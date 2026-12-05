@@ -144,11 +144,11 @@ func (writer *RelationOperator) Detach(ctx context.Context, target any) error {
 	if !isThroughRelation(schema.Kind) {
 		return &Error{Op: "relation.detach", Kind: ErrUnsupported, Relation: schema.Name}
 	}
-	sourceID, err := modelFieldValue(writer.relation.source, "ID")
+	sourceID, err := writer.sourcePrimaryKeyValue("relation.detach")
 	if err != nil {
 		return err
 	}
-	targetID, err := modelFieldValue(target, "ID")
+	targetID, err := writer.targetPrimaryKeyValue(target, "relation.detach")
 	if err != nil {
 		return err
 	}
@@ -162,7 +162,7 @@ func (writer *RelationOperator) Detach(ctx context.Context, target any) error {
 }
 
 func (writer *RelationOperator) DetachMany(ctx context.Context, targets any) error {
-	targetIDs, err := targetIDsFromAny(targets)
+	targetIDs, err := writer.targetIDsFromAny(targets, "relation.detach")
 	if err != nil {
 		return err
 	}
@@ -182,11 +182,11 @@ func (writer *RelationOperator) UpdateThrough(ctx context.Context, target any, d
 	if !isThroughRelation(schema.Kind) {
 		return &Error{Op: "relation.update_through", Kind: ErrUnsupported, Relation: schema.Name}
 	}
-	sourceID, err := modelFieldValue(writer.relation.source, "ID")
+	sourceID, err := writer.sourcePrimaryKeyValue("relation.update_through")
 	if err != nil {
 		return err
 	}
-	targetID, err := modelFieldValue(target, "ID")
+	targetID, err := writer.targetPrimaryKeyValue(target, "relation.update_through")
 	if err != nil {
 		return err
 	}
@@ -402,7 +402,7 @@ func (writer *RelationOperator) setDynamicHas(ctx context.Context, target any) e
 	if err != nil {
 		return err
 	}
-	sourceID, err := modelFieldValue(writer.relation.source, "ID")
+	sourceID, err := writer.sourcePrimaryKeyValue("relation.add")
 	if err != nil {
 		return err
 	}
@@ -434,7 +434,7 @@ func (writer *RelationOperator) removeDynamicHas(ctx context.Context, target any
 	if err != nil {
 		return err
 	}
-	sourceID, err := modelFieldValue(writer.relation.source, "ID")
+	sourceID, err := writer.sourcePrimaryKeyValue("relation.remove")
 	if err != nil {
 		return err
 	}
@@ -468,7 +468,7 @@ func (writer *RelationOperator) clearDynamicHas(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	sourceID, err := modelFieldValue(writer.relation.source, "ID")
+	sourceID, err := writer.sourcePrimaryKeyValue("relation.clear")
 	if err != nil {
 		return err
 	}
@@ -493,7 +493,7 @@ func (writer *RelationOperator) clearDynamicHas(ctx context.Context) error {
 
 func (writer *RelationOperator) clearThrough(ctx context.Context) error {
 	schema := writer.relation.relationSchema()
-	sourceID, err := modelFieldValue(writer.relation.source, "ID")
+	sourceID, err := writer.sourcePrimaryKeyValue("relation.clear")
 	if err != nil {
 		return err
 	}
@@ -511,11 +511,11 @@ func (writer *RelationOperator) throughRow(target any, data Map) (Map, error) {
 	if !isThroughRelation(schema.Kind) {
 		return nil, &Error{Op: "relation.attach", Kind: ErrUnsupported, Relation: schema.Name}
 	}
-	sourceID, err := modelFieldValue(writer.relation.source, "ID")
+	sourceID, err := writer.sourcePrimaryKeyValue("relation.attach")
 	if err != nil {
 		return nil, err
 	}
-	targetID, err := modelFieldValue(target, "ID")
+	targetID, err := writer.targetPrimaryKeyValue(target, "relation.attach")
 	if err != nil {
 		return nil, err
 	}
@@ -553,7 +553,7 @@ func (writer *RelationOperator) throughRows(targets any) ([]Map, error) {
 }
 
 func (writer *RelationOperator) syncDetachMissing(ctx context.Context, targets any) error {
-	targetIDs, err := targetIDsFromAny(targets)
+	targetIDs, err := writer.targetIDsFromAny(targets, "relation.sync")
 	if err != nil {
 		return err
 	}
@@ -578,7 +578,7 @@ func (writer *RelationOperator) syncDetachMissing(ctx context.Context, targets a
 
 func (writer *RelationOperator) existingTargetIDs(ctx context.Context) (map[any]any, error) {
 	schema := writer.relation.relationSchema()
-	sourceID, err := modelFieldValue(writer.relation.source, "ID")
+	sourceID, err := writer.sourcePrimaryKeyValue("relation.sync")
 	if err != nil {
 		return nil, err
 	}
@@ -605,7 +605,7 @@ func (writer *RelationOperator) detachID(ctx context.Context, targetID any) erro
 	if !isThroughRelation(schema.Kind) {
 		return &Error{Op: "relation.detach", Kind: ErrUnsupported, Relation: schema.Name}
 	}
-	sourceID, err := modelFieldValue(writer.relation.source, "ID")
+	sourceID, err := writer.sourcePrimaryKeyValue("relation.detach")
 	if err != nil {
 		return err
 	}
@@ -625,7 +625,7 @@ func optionalMap(values []Map) Map {
 	return values[0]
 }
 
-func targetIDsFromAny(targets any) ([]any, error) {
+func (writer *RelationOperator) targetIDsFromAny(targets any, op string) ([]any, error) {
 	values, err := sliceValues(targets)
 	if err != nil {
 		return nil, err
@@ -636,7 +636,7 @@ func targetIDsFromAny(targets any) ([]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		id, err := modelFieldValue(target, "ID")
+		id, err := writer.targetPrimaryKeyValue(target, op)
 		if err != nil {
 			return nil, err
 		}
@@ -713,6 +713,11 @@ func isThroughRelation(kind RelationKind) bool {
 }
 
 func (writer *RelationOperator) sourceSchema(op string) (*ModelSchema, error) {
+	if writer.relation.source != nil {
+		if modelSchema, ok := writer.db.runtime.Registry.Get(writer.relation.source); ok {
+			return modelSchema, nil
+		}
+	}
 	schema := writer.relation.relationSchema()
 	modelSchema, ok := writer.db.runtime.Registry.GetIdentifier(schema.SourceModel)
 	if !ok {
@@ -728,6 +733,28 @@ func (writer *RelationOperator) targetSchema(op string) (*ModelSchema, error) {
 		return nil, &Error{Op: op, Kind: ErrUnknownRelation, Model: schema.TargetModel, Relation: schema.Name}
 	}
 	return modelSchema, nil
+}
+
+func (writer *RelationOperator) sourcePrimaryKeyValue(op string) (any, error) {
+	if sourceSchema, err := writer.sourceSchema(op); err == nil {
+		value, _, err := writer.sourcePrimaryValue(op, sourceSchema)
+		return value, err
+	}
+	return modelFieldValue(writer.relation.source, "ID")
+}
+
+func (writer *RelationOperator) targetPrimaryKeyValue(target any, op string) (any, error) {
+	if target != nil {
+		if targetSchema, ok := writer.db.runtime.Registry.Get(target); ok {
+			value, _, err := targetPrimaryValue(target, op, targetSchema)
+			return value, err
+		}
+	}
+	if targetSchema, err := writer.targetSchema(op); err == nil {
+		value, _, err := targetPrimaryValue(target, op, targetSchema)
+		return value, err
+	}
+	return modelFieldValue(target, "ID")
 }
 
 func (writer *RelationOperator) sourcePrimaryValue(op string, schema *ModelSchema) (any, FieldSchema, error) {

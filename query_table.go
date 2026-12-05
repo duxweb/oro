@@ -542,13 +542,18 @@ func (query *TableQuery) Create(ctx context.Context, values Map, options ...Writ
 	if len(values) == 0 {
 		return nil, &Error{Op: "create", Kind: ErrInvalidArgument, Table: query.spec.Table}
 	}
+	writeOptions := applyWriteOptions(options)
+	filtered := filterTableWriteMap(values, writeOptions)
+	if len(filtered) == 0 {
+		return nil, &Error{Op: "create", Kind: ErrInvalidArgument, Table: query.spec.Table}
+	}
 	spec, err := tableShardSpec(ctx, query)
 	if err != nil {
 		return nil, err
 	}
 	rows, err := createRows(ctx, query.db, WriteSpec{
 		QuerySpec: spec,
-		Values:    []Map{values},
+		Values:    []Map{filtered},
 	})
 	if err != nil {
 		return nil, err
@@ -575,9 +580,13 @@ func (query *TableQuery) Upsert(ctx context.Context, values Map, options ...Writ
 	if writeOptions.conflict == nil {
 		return nil, &Error{Op: "upsert", Kind: ErrInvalidArgument, Table: query.spec.Table}
 	}
+	filtered := filterTableWriteMap(values, writeOptions)
+	if len(filtered) == 0 {
+		return nil, &Error{Op: "upsert", Kind: ErrInvalidArgument, Table: query.spec.Table}
+	}
 	rows, err := upsertRows(ctx, query.db, WriteSpec{
 		QuerySpec: spec,
-		Values:    []Map{values},
+		Values:    []Map{filtered},
 		Conflict:  *writeOptions.conflict,
 	})
 	if err != nil {
@@ -656,16 +665,15 @@ func (query *TableQuery) CreateMany(ctx context.Context, values []Map, options .
 		return nil, err
 	}
 	writeOptions := applyWriteOptions(options)
+	filteredValues, err := filterTableWriteMaps(values, writeOptions, "create", query.spec.Table)
+	if err != nil {
+		return nil, err
+	}
 	result := &CreateResult{}
-	for _, chunk := range chunkMapsForCreate(values, createBatchSize(query.db.runtime.Config, writeOptions)) {
-		for _, value := range chunk {
-			if len(value) == 0 {
-				return nil, &Error{Op: "create", Kind: ErrInvalidArgument, Table: query.spec.Table}
-			}
-		}
+	for _, chunk := range chunkMapsForCreate(filteredValues, createBatchSize(query.db.runtime.Config, writeOptions)) {
 		if !mapsHaveSameKeys(chunk) {
 			for _, value := range chunk {
-				created, err := query.Create(ctx, value, options...)
+				created, err := query.Create(ctx, value)
 				if err != nil {
 					return nil, err
 				}
@@ -709,16 +717,15 @@ func (query *TableQuery) CreateManyResult(ctx context.Context, values []Map, opt
 		return nil, err
 	}
 	writeOptions := applyWriteOptions(options)
-	rows := make([]Map, 0, len(values))
-	for _, chunk := range chunkMapsForCreate(values, createBatchSize(query.db.runtime.Config, writeOptions)) {
-		for _, value := range chunk {
-			if len(value) == 0 {
-				return nil, &Error{Op: "create", Kind: ErrInvalidArgument, Table: query.spec.Table}
-			}
-		}
+	filteredValues, err := filterTableWriteMaps(values, writeOptions, "create", query.spec.Table)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]Map, 0, len(filteredValues))
+	for _, chunk := range chunkMapsForCreate(filteredValues, createBatchSize(query.db.runtime.Config, writeOptions)) {
 		if !mapsHaveSameKeys(chunk) {
 			for _, value := range chunk {
-				created, err := query.Create(ctx, value, options...)
+				created, err := query.Create(ctx, value)
 				if err != nil {
 					return nil, err
 				}
@@ -746,21 +753,25 @@ func (query *TableQuery) UpsertMany(ctx context.Context, values []Map, options .
 	if len(values) == 0 {
 		return 0, nil
 	}
-	if err := requireSameMapKeys(values, "upsert", query.spec.Table); err != nil {
+	writeOptions := applyWriteOptions(options)
+	if writeOptions.conflict == nil {
+		return 0, &Error{Op: "upsert", Kind: ErrInvalidArgument, Table: query.spec.Table}
+	}
+	filteredValues, err := filterTableWriteMaps(values, writeOptions, "upsert", query.spec.Table)
+	if err != nil {
+		return 0, err
+	}
+	if err := requireSameMapKeys(filteredValues, "upsert", query.spec.Table); err != nil {
 		return 0, err
 	}
 	spec, err := tableShardSpec(ctx, query)
 	if err != nil {
 		return 0, err
 	}
-	writeOptions := applyWriteOptions(options)
-	if writeOptions.conflict == nil {
-		return 0, &Error{Op: "upsert", Kind: ErrInvalidArgument, Table: query.spec.Table}
-	}
 	batchSize := createBatchSize(query.db.runtime.Config, writeOptions)
 	var affected int64
 	err = runTableWrite(ctx, query.db, spec, func(writeDB *DB) error {
-		for _, chunk := range chunkMapsForCreate(values, batchSize) {
+		for _, chunk := range chunkMapsForCreate(filteredValues, batchSize) {
 			result, err := upsertRowsAffected(ctx, writeDB, WriteSpec{
 				QuerySpec: spec,
 				Values:    chunk,
@@ -784,13 +795,24 @@ func (query *TableQuery) Update(ctx context.Context, values Map, options ...Writ
 	if len(values) == 0 {
 		return 0, &Error{Op: "update", Kind: ErrInvalidArgument, Table: query.spec.Table}
 	}
+	if len(query.spec.Where) == 0 {
+		return 0, &Error{Op: "update", Kind: ErrUnsafeUpdate, Table: query.spec.Table}
+	}
+	writeOptions := applyWriteOptions(options)
+	filtered := filterTableWriteMap(values, writeOptions)
+	if len(filtered) == 0 {
+		return 0, &Error{Op: "update", Kind: ErrInvalidArgument, Table: query.spec.Table}
+	}
 	spec, err := tableShardSpec(ctx, query)
 	if err != nil {
 		return 0, err
 	}
+	if err := applyQueryExtensions(ctx, query.db, &spec); err != nil {
+		return 0, err
+	}
 	return updateRows(ctx, query.db, WriteSpec{
 		QuerySpec: spec,
-		Values:    []Map{values},
+		Values:    []Map{filtered},
 	})
 }
 
@@ -799,9 +821,46 @@ func (query *TableQuery) Delete(ctx context.Context) (int64, error) {
 	if query.allShards {
 		return 0, &Error{Op: "delete", Kind: ErrShardRequired, Table: query.spec.Table, Field: query.spec.ShardGroup}
 	}
+	if len(query.spec.Where) == 0 {
+		return 0, &Error{Op: "delete", Kind: ErrUnsafeDelete, Table: query.spec.Table}
+	}
 	spec, err := tableShardSpec(ctx, query)
 	if err != nil {
 		return 0, err
 	}
+	if err := applyQueryExtensions(ctx, query.db, &spec); err != nil {
+		return 0, err
+	}
 	return deleteRows(ctx, query.db, WriteSpec{QuerySpec: spec})
+}
+
+func filterTableWriteMap(values Map, options writeOptions) Map {
+	if len(values) == 0 {
+		return nil
+	}
+	only := optionSet(options.only)
+	omit := optionSet(options.omit)
+	filtered := make(Map, len(values))
+	for key, value := range values {
+		if len(only) > 0 && !only[key] {
+			continue
+		}
+		if omit[key] {
+			continue
+		}
+		filtered[key] = value
+	}
+	return filtered
+}
+
+func filterTableWriteMaps(values []Map, options writeOptions, op string, table string) ([]Map, error) {
+	filtered := make([]Map, 0, len(values))
+	for _, value := range values {
+		item := filterTableWriteMap(value, options)
+		if len(item) == 0 {
+			return nil, &Error{Op: op, Kind: ErrInvalidArgument, Table: table}
+		}
+		filtered = append(filtered, item)
+	}
+	return filtered, nil
 }

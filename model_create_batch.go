@@ -145,7 +145,7 @@ func prepareModelBatchInsert[T any](schema *ModelSchema, models []*T, conn *Conn
 	for _, field := range fields {
 		columns = append(columns, field.Column)
 	}
-	returning := conn.Dialect.Name() == "pgsql" && !explicitPrimary
+	returning := conn.Dialect.Capabilities().Returning && !explicitPrimary
 	return modelBatchInsertPlan{
 		fields:          fields,
 		columns:         columns,
@@ -379,13 +379,19 @@ func assignModelBatchPrimaryValues[T any](conn *Connection, schema *ModelSchema,
 	if insert.explicitPrimary {
 		return primaryValuesFromModels(schema, models)
 	}
-	if !result.HasLastInsertID || len(models) == 0 {
+	if !result.HasLastInsertID || result.LastInsertID <= 0 || len(models) == 0 {
 		return nil, &Error{Op: "create", Kind: ErrInvalidArgument, Field: insert.primaryColumn}
+	}
+	if result.RowsAffected > 0 && result.RowsAffected != int64(len(models)) {
+		return nil, &Error{Op: "create", Kind: ErrScan, Model: schema.Name, Table: schema.Table, Field: insert.primaryColumn}
 	}
 	ids := make([]int64, 0, len(models))
 	startID := result.LastInsertID
 	if conn.Dialect.Name() == "sqlite" {
 		startID = result.LastInsertID - int64(len(models)) + 1
+		if startID <= 0 {
+			return nil, &Error{Op: "create", Kind: ErrScan, Model: schema.Name, Table: schema.Table, Field: insert.primaryColumn}
+		}
 	}
 	for index, model := range models {
 		id := startID + int64(index)

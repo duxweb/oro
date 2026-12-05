@@ -46,3 +46,9 @@ go test -run '^$' -bench 'BenchmarkCacheParallel' -benchmem -benchtime=250ms -co
 ## 验证范围
 
 核心仓库及全部子包均通过 `go test -race -count=1 ./...` 和 `go vet ./...`。基准测试与回归测试均在本地 macOS (Apple M4 Pro) 上基于内存 SQLite 与纯内存驱动编译/执行验证；外部独立 MySQL 与 PostgreSQL 实例的集成测试未在本轮离线环境执行。
+
+## 架构深度重构
+
+- **统一查询与表写入管线**：`ModelQuery.Find` 改为直接复用标准 `Where(pk, id).First(ctx)` 管线（跨分片缺省按主键排序），自动统一 `.With(...)` 预加载、`AllShards`、直接扫描与 `Logger` 行为。`TableQuery` 的 `Create`/`CreateMany`/`CreateManyResult`/`Upsert`/`UpsertMany`/`Update`/`Delete` 全面接入 `WriteOption`（`Only`/`Omit`）与无条件写保护；`Update`/`Delete` 补齐 `applyQueryExtensions`，`extensions/tenant.ApplyWrite` 在 `spec.Model == nil` 时通过 `SchemaForTable` 解析表模型并强制租户隔离。
+- **消除注册表短名覆盖与懒加载关系陷阱**：`internal/registry.Registry` 以 `(typ.PkgPath(), typ.Name())` 作为主键索引，仅在无歧义时保留短名与 `typ.String()` 查表回退，多包同名结构体不再互相覆盖。`schemaForModel[T]` 懒加载路径在入表前通过 `attachModelRelations` 扫描并挂载关系定义，未显式调用 `db.Register` 时 `.With(...)` 亦可正常工作。
+- **修复条件字段转换、自定义主键与批量写入事务一致性**：修复 `convertModelBasicCondition` 中 `WhereColumn` 左侧带表限定符时跳过右侧 Go 字段名转换的问题；`relation_writer` 全量改用源/目标 Schema 配置主键字段替代硬编码 `"ID"`；`CreateMany`/`CreateManyResult`/`UpsertMany` 将 `applyModelAfterWriteWithState` 统一纳入 `runModelWrite` 事务边界，并在支持 `RETURNING` 的方言优先使用 `RETURNING` 获取真实主键、对非 `RETURNING` 路径补齐 `LastInsertID` 与 `RowsAffected` 一致性校验。
