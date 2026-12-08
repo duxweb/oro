@@ -1,6 +1,6 @@
 ---
 title: 事务
-description: 回调事务、手动事务、嵌套 savepoint、重试和行锁。
+description: 回调事务、Context 事务传播、手动事务、嵌套 savepoint、重试和行锁。
 ---
 
 ## 回调事务
@@ -45,6 +45,46 @@ err := db.Transaction(ctx, func(tx *oro.DB) error {
     })
 })
 ```
+
+## Context 事务传播
+
+在多服务、多仓储层协作时，把 `tx *oro.DB` 层层透传往往很繁琐。`TransactionContext` 会把当前事务绑定进 `context.Context`，后续所有使用同一个 `db` 实例并传入 `ctx` 的 `db.Use[T]()` 与 `db.Table(...)` 调用都会自动加入该事务：
+
+```go
+err := db.TransactionContext(ctx, func(txCtx context.Context) error {
+    // 两个仓储都持有根 db，但通过 txCtx 自动复用同一事务
+    if err := orderRepo.Create(txCtx, order); err != nil {
+        return err
+    }
+    return stockRepo.Deduct(txCtx, order.Items)
+})
+```
+
+如果 `ctx` 中已经存在同一 `*oro.DB` runtime 的活跃事务，再次调用 `TransactionContext` 会自动开启嵌套 savepoint：
+
+```go
+err := db.TransactionContext(ctx, func(outerCtx context.Context) error {
+    if _, err := db.Use[Order]().Create(outerCtx, order); err != nil {
+        return err
+    }
+    // 在 SAVEPOINT 内执行；内层回滚不会影响外层事务
+    _ = db.TransactionContext(outerCtx, func(innerCtx context.Context) error {
+        _, err := db.Table("audit_logs").Create(innerCtx, oro.Map{"order_id": order.ID})
+        return err
+    })
+    return nil
+})
+```
+
+配合使用的辅助函数：
+
+- `oro.WithTx(ctx, tx)` — 将手动开启的事务 `*oro.DB`（如 `db.Begin(ctx)`）绑定到 `ctx`。
+- `oro.TxFromContext(ctx, db)` — 获取 `ctx` 中与 `db` 属于同一 runtime 的活跃事务 `*oro.DB`；不存在或已结束时返回 `nil`。
+
+安全保障：
+
+- **Runtime 隔离**：按 `db.runtime` 指针身份匹配，不同 `*oro.DB` 实例之间绝不会串用事务。
+- **关闭后 fail-closed**：顶层事务提交或回滚后，如果误用旧 `txCtx` 继续执行查询，Oro 会返回 `oro.ErrClosed`，避免静默退化为非事务执行。
 
 ## 手动事务
 

@@ -83,30 +83,30 @@ type LockSpec = queryast.LockSpec
 
 // QuerySpec is the normalized read-query specification used by planners.
 type QuerySpec struct {
-	Connection string
-	ShardGroup string
-	Table      string
-	Alias      string
-	From       SourceAST
+	Connection  string
+	ShardGroup  string
+	Table       string
+	Alias       string
+	From        SourceAST
 	ModelName   string
 	Where       []Condition
 	SystemWhere []Condition
 	Select      []SelectExpr
-	SelectErr  error
-	Joins      []JoinAST
-	Group      []string
-	Having     []Condition
-	Order      []OrderExpr
-	Limit      *int
-	Offset     *int
-	Lock       LockSpec
-	With       []WithSpec
-	SkipEvents bool
-	UsePrimary bool
-	Cache      CacheSpec
-	Timeout    int64
-	Model      *ModelSchema
-	finalized  bool
+	SelectErr   error
+	Joins       []JoinAST
+	Group       []string
+	Having      []Condition
+	Order       []OrderExpr
+	Limit       *int
+	Offset      *int
+	Lock        LockSpec
+	With        []WithSpec
+	SkipEvents  bool
+	UsePrimary  bool
+	Cache       CacheSpec
+	Timeout     int64
+	Model       *ModelSchema
+	finalized   bool
 }
 
 // CacheSpec describes per-query result caching.

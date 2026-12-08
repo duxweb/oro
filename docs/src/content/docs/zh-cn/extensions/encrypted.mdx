@@ -1,0 +1,90 @@
+---
+title: Encrypted 透明字段加密
+description: 基于 AES-256-GCM 的透明字段加密扩展，支持 KeyRing 密钥轮换、table:column AAD 绑定与 ModelTransformExtension。
+---
+
+`extensions/encrypted` 使用带认证的 **AES-256-GCM** 算法，在写入时透明加密指定字段、读取时自动解密。每条密文都通过附加认证数据（AAD）绑定到具体的 `table:column`，防止密文被跨列或跨表替换。
+
+```go
+import "github.com/duxweb/oro/extensions/encrypted"
+```
+
+## KeyRing 与密钥轮换
+
+使用 32 字节主密钥构造 `KeyRing`，并可按需注册历史密钥实现零停机密钥轮换：
+
+```go
+ring, err := encrypted.NewKeyRing("v2", primaryKey32Bytes)
+if err != nil {
+    return err
+}
+if err := ring.AddLegacyKey("v1", legacyKey32Bytes); err != nil {
+    return err
+}
+```
+
+- 新写入始终使用主密钥（`v2`）加密，存储格式为 `oroenc:v1:<kid>:<base64url(nonce||ciphertext)>`。
+- 读取时自动根据 `<kid>` 从 `KeyRing` 中查找对应密钥，平滑解密旧密钥（`v1`）写入的历史数据。
+- 空字符串和未带前缀的旧明文会原样透传，方便存量列渐进迁移。
+- 对同一 `KeyRing` 和 AAD 下已通过认证的密文再次加密保持幂等；仅以 `oroenc:v1:` 开头但未通过认证的字符串仍会被当作普通明文加密，防止调用方伪造前缀绕过加密。
+
+## 安装配置
+
+在 `oro.Config.Extensions` 中注册 `encrypted.Extension(ring, encrypted.Fields(...))`：
+
+```go
+db, err := oro.Open(oro.Config{
+    Connections: map[string]oro.ConnectionConfig{
+        "default": {Driver: sqlite.Open("app.db")},
+    },
+    Extensions: []oro.Extension{
+        encrypted.Extension(ring, encrypted.Fields("Secret", "api_token")),
+    },
+})
+```
+
+`encrypted.Fields(...)` 同时支持 Go 字段名（如 `"Secret"`）和数据库列名（如 `"api_token"`）。
+
+## 支持的字段类型与操作范围
+
+支持的 Go 字段类型：
+
+- `string`
+- `*string`
+- `oro.Null[string]`
+- `sql.NullString`
+
+配置到不支持的字段类型时返回 `encrypted.ErrUnsupportedFieldType`。
+
+写入加密覆盖（通过 `ApplyWrite` + `TransformsWriteValues`）：
+
+- `Create`、`CreateMany`、`Update`、`Upsert`，以及裸表写入（`db.Table(...).Create / Update / Upsert`）。
+
+读取与写后解密覆盖（通过 `ModelTransformExtension`）：
+
+- `Find`、`First`、`Get`、`Stream`、`Chunk`、`ChunkSeq`、`ChunkByIDSeq`、`LazyByID`、`CursorPaginate` 以及 `With(...)` 关联预加载。
+- `Create` 和 `Upsert` 持久化完成后会立即还原内存中的明文字段，调用方可继续直接使用。
+
+## ModelTransformExtension
+
+`extensions/encrypted` 实现了 Oro 核心的 `oro.ModelTransformExtension` 接口：
+
+```go
+type ModelTransformExtension interface {
+    Extension
+    HandlesModel(schema *ModelSchema) bool
+    AfterModelLoad(ctx context.Context, db *DB, schema *ModelSchema, model any) error
+}
+```
+
+借助 `HandlesModel`，Oro 可以对不含加密字段的模型零开销跳过，同时保持未受影响模型的 `CreateMany` 批量快路径完整可用。
+
+## 错误类型
+
+| 错误 | 说明 |
+| --- | --- |
+| `encrypted.ErrInvalidKey` | 密钥 ID 为空或包含 `:`、密钥长度不是 32 字节，或 `KeyRing` 为 nil |
+| `encrypted.ErrUnknownKeyID` | 密文引用的密钥 ID 未注册到 `KeyRing` |
+| `encrypted.ErrMalformedCiphertext` | 密文格式残缺或 base64url 解码失败 |
+| `encrypted.ErrDecryptionFailed` | AES-256-GCM 认证校验失败（数据被篡改、密钥不匹配或 `table:column` AAD 不一致） |
+| `encrypted.ErrUnsupportedFieldType` | 指定的加密字段使用了不支持的 Go 类型 |

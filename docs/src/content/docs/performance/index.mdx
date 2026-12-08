@@ -1,30 +1,28 @@
 ---
 title: Performance Benchmarks
-description: Ten-run SQLite, MySQL, and PostgreSQL benchmark reference for Oro and mainstream Go ORM/SQL ORM libraries.
+description: Multi-run SQLite, MySQL, and PostgreSQL benchmark reference for Oro and mainstream Go ORM/SQL ORM libraries.
 ---
 
-This page provides a performance reference for Oro, GORM, XORM, and Bun under the same benchmark scenarios and database drivers. Use it to compare relative ORM overhead, common business-path performance, and optimization direction.
+This page provides a performance reference for Oro, GORM, XORM, Bun, and LaravelGo under the same benchmark scenarios and database drivers. Use it to compare relative ORM overhead, common business-path performance, and optimization direction.
 
 :::note[Reading the Numbers]
-The main tables report the **median** from 10 consecutive `go test -bench` runs, not the fastest single run. Median is less sensitive to scheduler noise, database cache churn, and background tasks than a raw average.
+The main tables report the **median** from consecutive `go test -bench` runs (`-benchtime=1s -count=5` for SQLite & MySQL 8.4.13; `-count=10` for historical PostgreSQL), not the fastest single run. Median is less sensitive to scheduler noise, database cache churn, and background tasks than a raw average.
 :::
 
 ## Environment
 
 | Item | Value |
 | --- | --- |
-| Date | 2026-06-24 |
 | CPU | Apple M4 Pro |
-| OS | macOS 26.5.1, darwin/arm64 |
-| Kernel | Darwin 25.5.0 |
-| Go | go1.27.4 darwin/arm64 (SQLite latest); go1.27rc1 darwin/arm64 (MySQL/PostgreSQL historical) |
-| MySQL | 8.0.45, local `localhost` |
+| OS | macOS, darwin/arm64 |
+| Go | go1.27.4 darwin/arm64 (SQLite & MySQL 8.4.13 latest); go1.27rc1 darwin/arm64 (PostgreSQL historical) |
+| MySQL | 8.4.13, local `127.0.0.1:3306` |
 | PostgreSQL | 18.4 Homebrew, local `localhost` |
-| SQLite | in-memory, same local process |
+| SQLite | in-memory (`mattn/go-sqlite3`), same local process |
 
-MySQL and PostgreSQL use the local `duxorm` database. Networked database results are affected by database configuration, connection pooling, background load, and cache state.
+MySQL and PostgreSQL run against a disposable local benchmark database. Networked database results are affected by database configuration, connection pooling, background load, and cache state.
 
-SQLite results below were remeasured on **Go 1.27.4** (`-benchtime=1s -count=5`, medians) and include `PreloadHasMany`. MySQL and PostgreSQL tables retain their original `go1.27rc1` (`-count=10`) environment until remeasured.
+SQLite and MySQL 8.4.13 results below were measured on **Go 1.27.4** (`-benchtime=1s -count=5`, medians) across all 5 ORMs including `PreloadHasMany`. The PostgreSQL table retains its original 4-ORM `go1.27rc1` (`-count=10`) baseline until remeasured.
 
 ## Versions
 
@@ -39,19 +37,20 @@ The benchmark lives in the standalone Go module `benchmarks/ormbench`.
 | GORM SQLite Driver | `gorm.io/driver/sqlite v1.6.0` |
 | XORM | `xorm.io/xorm v1.3.11` |
 | Bun | `github.com/uptrace/bun v1.2.18` |
-| MySQL driver | `github.com/go-sql-driver/mysql v1.10.0` |
-| PostgreSQL driver | `github.com/jackc/pgx/v5 v5.10.0` |
+| LaravelGo | `go.laravel.com v0.2.0` (`model` + `db`) |
+| MySQL driver | `github.com/go-sql-driver/mysql v1.10.1` |
+| PostgreSQL driver | `github.com/jackc/pgx/v5 v5.12.0` |
 | SQLite driver | `github.com/mattn/go-sqlite3 v1.14.34` |
 
 ## Fairness Rules
 
-- SQLite: Oro, GORM, XORM, and Bun all use `mattn/go-sqlite3`.
-- MySQL: all libraries use `go-sql-driver/mysql`.
+- SQLite: Oro, GORM, XORM, Bun, and LaravelGo all use `mattn/go-sqlite3`.
+- MySQL: all five libraries use `go-sql-driver/mysql`.
 - PostgreSQL: all libraries use `pgx`.
 - Oro and GORM both disable default write transactions for high-throughput path comparison.
 - Table shape, unique index, soft-delete field, and data size are kept equivalent.
 - Create, query, update, and delete benchmarks execute real database operations.
-- Each database is tested with `-count=10 -benchtime=1s -benchmem`.
+- SQLite and MySQL 8.4.13 are tested with `-count=5 -benchtime=1s -benchmem`.
 
 ## Commands
 
@@ -95,53 +94,55 @@ Read and update benchmarks seed data before timing. Delete benchmarks seed enoug
 
 ## SQLite
 
-SQLite uses the same CGO driver for all libraries (`mattn/go-sqlite3`), measured on **Apple M4 Pro**, **Go 1.27.4** (`-benchtime=1s -count=5`, medians):
+SQLite uses the same CGO driver for all five libraries (`mattn/go-sqlite3`), measured on **Apple M4 Pro**, **Go 1.27.4** (`-benchtime=1s -count=5`, medians):
 
-| Scenario | Oro | GORM | XORM | Bun |
-| --- | ---: | ---: | ---: | ---: |
-| FirstByCode | **4,991 ns** | 7,418 ns | 11,334 ns | 6,364 ns |
-| WhereList | **24,801 ns** | 34,338 ns | 57,510 ns | 28,454 ns |
-| DeleteByCode | **3,646 ns** | 6,731 ns | 8,199 ns | 4,516 ns |
-| UpdateByCode | 4,366 ns | 5,536 ns | 4,085 ns | **3,272 ns** |
-| Create | 10,446 ns | 9,728 ns | **6,247 ns** | 7,964 ns |
-| CreateMany100 | 255,154 ns | 194,292 ns | 208,477 ns | **172,829 ns** |
-| PreloadHasMany | 215,209 ns | 176,225 ns | 190,803 ns | **134,461 ns** |
+| Scenario | Oro | GORM | XORM | Bun | LaravelGo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FirstByCode | 11,348 ns | 14,879 ns | 18,792 ns | **6,785 ns** | 9,931 ns |
+| WhereList | **26,259 ns** | 35,912 ns | 60,777 ns | 29,085 ns | 43,744 ns |
+| DeleteByCode | 3,915 ns | 6,720 ns | 7,852 ns | 4,708 ns | **3,435 ns** |
+| UpdateByCode | 4,568 ns | 5,437 ns | 4,139 ns | **3,669 ns** | 5,503 ns |
+| Create | 10,075 ns | 9,034 ns | **5,774 ns** | 10,970 ns | 12,565 ns |
+| CreateMany100 | 262,038 ns | **202,637 ns** | 407,872 ns | 271,895 ns | 2,615,555 ns |
+| PreloadHasMany | 223,093 ns | 176,649 ns | 191,003 ns | **131,501 ns** | 212,242 ns |
 
 ### SQLite Allocations
 
-| Scenario | Oro | GORM | XORM | Bun |
-| --- | ---: | ---: | ---: | ---: |
-| FirstByCode | **4,339 B** / 65 | 4,725 B / 91 | 7,314 B / 220 | 6,156 B / **46** |
-| WhereList | **10,016 B** / 197 | 13,951 B / 339 | 46,292 B / 1,158 | 16,904 B / **184** |
-| DeleteByCode | **3,642 B** / 28 | 3,923 B / 64 | 5,292 B / 162 | 5,588 B / **21** |
-| UpdateByCode | 5,554 B / 53 | 4,577 B / 64 | **3,240 B** / 78 | 5,113 B / **17** |
-| Create | 6,533 B / 113 | 5,094 B / 66 | **3,630 B** / 69 | 5,732 B / **35** |
-| CreateMany100 | 103,968 B / 1,946 | 122,371 B / 1,757 | 176,204 B / 3,850 | **72,934 B** / **1,128** |
-| PreloadHasMany | 109,511 B / **1,626** | 71,383 B / 2,418 | 173,039 B / 4,673 | **50,384 B** / 1,743 |
+| Scenario | Oro | GORM | XORM | Bun | LaravelGo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FirstByCode | **4,343 B** / 65 | 4,735 B / 91 | 7,317 B / 220 | 6,159 B / **46** | 5,075 B / 109 |
+| WhereList | **10,022 B** / 197 | 13,981 B / 339 | 46,318 B / 1,158 | 16,904 B / **184** | 31,911 B / 583 |
+| DeleteByCode | 3,644 B / 28 | 3,924 B / 64 | 5,294 B / 162 | 5,590 B / **21** | **1,786 B** / 42 |
+| UpdateByCode | 5,558 B / 53 | 4,580 B / 64 | **3,242 B** / 78 | 5,116 B / **17** | 3,392 B / 69 |
+| Create | 6,534 B / 113 | 5,094 B / 66 | **3,630 B** / 69 | 5,732 B / **35** | 4,995 B / 117 |
+| CreateMany100 | 104,007 B / 1,946 | 122,403 B / 1,757 | 176,228 B / 3,847 | **72,930 B** / **1,125** | 536,887 B / 12,296 |
+| PreloadHasMany | 109,557 B / **1,626** | 71,478 B / 2,418 | 173,143 B / 4,673 | **50,384 B** / 1,743 | 127,331 B / 1,866 |
 
-## MySQL
+## MySQL 8.4.13
 
-MySQL uses `go-sql-driver/mysql`.
+MySQL 8.4.13 uses `go-sql-driver/mysql` across all five libraries, measured on **Apple M4 Pro**, **Go 1.27.4** (`-benchtime=1s -count=5`, medians):
 
-| Scenario | Oro | GORM | XORM | Bun |
-| --- | ---: | ---: | ---: | ---: |
-| Create | `134.44µs` | `127.72µs` | `128.43µs` | `102.39µs` |
-| CreateMany100 | `634.42µs` | `868.68µs` | `861.11µs` | `813.34µs` |
-| FirstByCode | `38.50µs` | `73.49µs` | `79.83µs` | `41.75µs` |
-| WhereList | `60.96µs` | `103.45µs` | `123.31µs` | `67.11µs` |
-| UpdateByCode | `100.19µs` | `131.75µs` | `118.71µs` | `108.04µs` |
-| DeleteByCode | `113.57µs` | `160.96µs` | `148.68µs` | `121.98µs` |
+| Scenario | Oro | GORM | XORM | Bun | LaravelGo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FirstByCode | **38,886 ns** | 67,080 ns | 73,152 ns | 41,949 ns | 71,705 ns |
+| WhereList | **58,566 ns** | 111,056 ns | 118,345 ns | 64,338 ns | 127,793 ns |
+| DeleteByCode | **119,145 ns** | 187,738 ns | 163,829 ns | 136,359 ns | 145,379 ns |
+| UpdateByCode | **109,770 ns** | 141,806 ns | 125,929 ns | 113,292 ns | 149,405 ns |
+| Create | 192,011 ns | 208,356 ns | 198,526 ns | **115,391 ns** | 194,727 ns |
+| CreateMany100 | 925,516 ns | 955,204 ns | 1,042,891 ns | **913,274 ns** | 12,663,174 ns |
+| PreloadHasMany | 315,618 ns | 425,807 ns | 353,838 ns | **241,887 ns** | 405,517 ns |
 
-### MySQL Allocations
+### MySQL 8.4.13 Allocations
 
-| Scenario | Oro | GORM | XORM | Bun |
-| --- | ---: | ---: | ---: | ---: |
-| Create | `5.2KB / 102` | `4.2KB / 50` | `3.7KB / 74` | `5.1KB / 23` |
-| CreateMany100 | `63.4KB / 814` | `107.8KB / 1128` | `172.1KB / 3738` | `68.3KB / 1001` |
-| FirstByCode | `4.3KB / 60` | `4.8KB / 85` | `6.7KB / 188` | `6.0KB / 36` |
-| WhereList | `10.4KB / 231` | `12.8KB / 296` | `36.5KB / 937` | `15.5KB / 136` |
-| UpdateByCode | `3.7KB / 50` | `4.5KB / 65` | `2.9KB / 67` | `5.0KB / 18` |
-| DeleteByCode | `2.2KB / 30` | `3.8KB / 61` | `5.2KB / 161` | `5.5KB / 21` |
+| Scenario | Oro | GORM | XORM | Bun | LaravelGo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FirstByCode | **4,393 B** / 53 | 4,970 B / 85 | 6,904 B / 188 | 6,139 B / **36** | 4,641 B / 88 |
+| WhereList | **9,023 B** / 148 | 13,149 B / 296 | 37,375 B / 937 | 15,832 B / **136** | 18,014 B / 240 |
+| DeleteByCode | 3,701 B / 30 | 3,852 B / 61 | 5,301 B / 161 | 5,597 B / **21** | **1,817 B** / 42 |
+| UpdateByCode | 5,517 B / 54 | 4,577 B / 65 | **2,968 B** / 67 | 5,123 B / **18** | 3,398 B / 70 |
+| Create | 8,130 B / 119 | 4,350 B / 50 | **3,739 B** / 74 | 5,268 B / **23** | 6,345 B / 131 |
+| CreateMany100 | **66,947 B** / **815** | 110,436 B / 1,128 | 176,311 B / 3,739 | 69,974 B / 1,001 | 671,593 B / 13,542 |
+| PreloadHasMany | 97,138 B / **1,174** | 73,805 B / 2,423 | 183,963 B / 5,102 | **52,224 B** / 1,741 | 130,417 B / 1,867 |
 
 ## PostgreSQL
 
@@ -171,14 +172,14 @@ PostgreSQL uses `pgx`.
 
 - Oro is in the first tier for batch insert, indexed reads, list queries, updates, and deletes across common Go ORM workloads.
 - Under the fair SQLite driver setup, Oro performs well on `CreateMany100`, `FirstByCode`, `WhereList`, and `DeleteByCode`.
-- On MySQL, Oro leads this run for batch insert, read, update, and delete medians; single-row `Create` is not the fastest.
+- On MySQL 8.4.13, Oro ranks #1 in latency on 4 of 7 benchmarks (`FirstByCode`, `WhereList`, `UpdateByCode`, `DeleteByCode`), #2 on the remaining 3 (`Create`, `CreateMany100`, `PreloadHasMany`), and achieves the lowest memory/allocations on `CreateMany100` (`66,947 B/op`, `815 allocs/op`).
 - On PostgreSQL, Oro is close to or ahead of the compared libraries for single-row create, batch insert, read, update, and delete; Bun is faster on `WhereList` in this run.
 - Oro keeps allocation counts low on batch write and query paths, which indicates the model scan plan, SQL compilation cache, and batch insert path are working as intended.
 
 ## How to Read This Page
 
 - Compare relative trends on the same machine, database, and driver.
-- Prefer the 10-run median over the fastest single run.
+- Prefer the multi-run median over the fastest single run.
 - Read `B/op` and `allocs/op` together with latency to understand ORM-layer allocation cost.
 - Always state the SQLite driver; pure-Go and CGO SQLite drivers have very different costs.
 - Treat these numbers as benchmark reference data, not a fixed production performance guarantee.

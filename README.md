@@ -25,39 +25,39 @@
 
 ## Benchmarks
 
-Measured on **Apple M4 Pro**, **Go 1.27.4**, using the **exact same underlying SQLite driver (`mattn/go-sqlite3`)** across all four ORMs (`benchmarks/ormbench`, `-benchtime=1s -count=5`, medians):
+Measured on **Apple M4 Pro**, **Go 1.27.4**, using the **exact same underlying SQL drivers** (`mattn/go-sqlite3` for SQLite and `go-sql-driver/mysql` for MySQL 8.4.13) across all five ORMs (`benchmarks/ormbench`, `-benchtime=1s -count=5`, medians):
 
 <p align="center">
-  <img src="assets/readme/benchmark-chart.svg" alt="Oro SQLite Benchmark Latency Medians vs GORM, XORM, and Bun" width="100%" />
+  <img src="assets/readme/benchmark-chart.svg" alt="Oro Benchmark Latency Medians vs Bun, GORM, XORM, and LaravelGo on MySQL 8.4 and SQLite" width="100%" />
 </p>
 
-### Latency Median (`ns/op`, lower is better)
+### MySQL 8.4.13 — Latency & Memory Medians (`ns/op` · `B/op` / `allocs/op`, lower is better)
 
-| Benchmark | Oro | GORM | XORM | Bun |
-| :--- | ---: | ---: | ---: | ---: |
-| `FirstByCode` (point lookup) | **4,991** | 7,418 | 11,334 | 6,364 |
-| `WhereList` (20 rows) | **24,801** | 34,338 | 57,510 | 28,454 |
-| `DeleteByCode` (hard delete) | **3,646** | 6,731 | 8,199 | 4,516 |
-| `UpdateByCode` (single row) | 4,366 | 5,536 | 4,085 | **3,272** |
-| `Create` (single insert) | 10,446 | 9,728 | **6,247** | 7,964 |
-| `CreateMany100` (100-row batch) | 255,154 | 194,292 | 208,477 | **172,829** |
-| `PreloadHasMany` (20 authors + 200 posts) | 215,209 | 176,225 | 190,803 | **134,461** |
+| Benchmark | Oro | GORM | XORM | Bun | LaravelGo |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `FirstByCode` | **38,886 ns** (**4,393 B** / 53) | 67,080 ns (4,970 B / 85) | 73,152 ns (6,904 B / 188) | 41,949 ns (6,139 B / **36**) | 71,705 ns (4,641 B / 88) |
+| `WhereList` (20 rows) | **58,566 ns** (**9,023 B** / 148) | 111,056 ns (13,149 B / 296) | 118,345 ns (37,375 B / 937) | 64,338 ns (15,832 B / **136**) | 127,793 ns (18,014 B / 240) |
+| `DeleteByCode` | **119,145 ns** (3,701 B / 30) | 187,738 ns (3,852 B / 61) | 163,829 ns (5,301 B / 161) | 136,359 ns (5,597 B / **21**) | 145,379 ns (**1,817 B** / 42) |
+| `UpdateByCode` | **109,770 ns** (5,517 B / 54) | 141,806 ns (4,577 B / 65) | 125,929 ns (**2,968 B** / 67) | 113,292 ns (5,123 B / **18**) | 149,405 ns (3,398 B / 70) |
+| `Create` (1 row) | 192,011 ns (8,130 B / 119) | 208,356 ns (4,350 B / 50) | 198,526 ns (**3,739 B** / 74) | **115,391 ns** (5,268 B / **23**) | 194,727 ns (6,345 B / 131) |
+| `CreateMany100` | 925,516 ns (**66,947 B** / **815**) | 955,204 ns (110,436 B / 1,128) | 1,042,891 ns (176,311 B / 3,739) | **913,274 ns** (69,974 B / 1,001) | 12,663,174 ns (671,593 B / 13,542) |
+| `PreloadHasMany` (220 rows) | 315,618 ns (97,138 B / **1,174**) | 425,807 ns (73,805 B / 2,423) | 353,838 ns (183,963 B / 5,102) | **241,887 ns** (**52,224 B** / 1,741) | 405,517 ns (130,417 B / 1,867) |
 
-### Memory & Allocations Median (`B/op` / `allocs/op`, lower is better)
+### SQLite (`mattn/go-sqlite3`) — Latency & Memory Medians (`ns/op` · `B/op` / `allocs/op`, lower is better)
 
-| Benchmark | Oro | GORM | XORM | Bun |
-| :--- | ---: | ---: | ---: | ---: |
-| `FirstByCode` | **4,339 B** / 65 | 4,725 B / 91 | 7,314 B / 220 | 6,156 B / **46** |
-| `WhereList` | **10,016 B** / 197 | 13,951 B / 339 | 46,292 B / 1,158 | 16,904 B / **184** |
-| `DeleteByCode` | **3,642 B** / 28 | 3,923 B / 64 | 5,292 B / 162 | 5,588 B / **21** |
-| `UpdateByCode` | 5,554 B / 53 | 4,577 B / 64 | **3,240 B** / 78 | 5,113 B / **17** |
-| `Create` | 6,533 B / 113 | 5,094 B / 66 | **3,630 B** / 69 | 5,732 B / **35** |
-| `CreateMany100` | 103,968 B / 1,946 | 122,371 B / 1,757 | 176,204 B / 3,850 | **72,934 B** / **1,128** |
-| `PreloadHasMany` | 109,511 B / **1,626** | 71,383 B / 2,418 | 173,039 B / 4,673 | **50,384 B** / 1,743 |
+| Benchmark | Oro | GORM | XORM | Bun | LaravelGo |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `FirstByCode` | 11,348 ns (**4,343 B** / 65) | 14,879 ns (4,735 B / 91) | 18,792 ns (7,317 B / 220) | **6,785 ns** (6,159 B / **46**) | 9,931 ns (5,075 B / 109) |
+| `WhereList` (20 rows) | **26,259 ns** (**10,022 B** / 197) | 35,912 ns (13,981 B / 339) | 60,777 ns (46,318 B / 1,158) | 29,085 ns (16,904 B / **184**) | 43,744 ns (31,911 B / 583) |
+| `DeleteByCode` | 3,915 ns (3,644 B / 28) | 6,720 ns (3,924 B / 64) | 7,852 ns (5,294 B / 162) | 4,708 ns (5,590 B / **21**) | **3,435 ns** (**1,786 B** / 42) |
+| `UpdateByCode` | 4,568 ns (5,558 B / 53) | 5,437 ns (4,580 B / 64) | 4,139 ns (**3,242 B** / 78) | **3,669 ns** (5,116 B / **17**) | 5,503 ns (3,392 B / 69) |
+| `Create` (1 row) | 10,075 ns (6,534 B / 113) | 9,034 ns (5,094 B / 66) | **5,774 ns** (**3,630 B** / 69) | 10,970 ns (5,732 B / **35**) | 12,565 ns (4,995 B / 117) |
+| `CreateMany100` | 262,038 ns (104,007 B / 1,946) | **202,637 ns** (122,403 B / 1,757) | 407,872 ns (176,228 B / 3,847) | 271,895 ns (**72,930 B** / **1,125**) | 2,615,555 ns (536,887 B / 12,296) |
+| `PreloadHasMany` (220 rows) | 223,093 ns (109,557 B / **1,626**) | 176,649 ns (71,478 B / 2,418) | 191,003 ns (173,143 B / 4,673) | **131,501 ns** (**50,384 B** / 1,743) | 212,242 ns (127,331 B / 1,866) |
 
-- **Read & Delete Hot Paths**: Oro leads `FirstByCode`, `WhereList`, and `DeleteByCode` in both latency and memory footprint.
-- **Preload Allocation Efficiency**: Oro achieves the fewest heap allocations (`1,626 allocs/op`) across all four ORMs in `PreloadHasMany` (220 hydrated rows).
-- **Honest Write Trade-offs**: `Create` and `CreateMany100` include automatic generated-ID hydration, soft-delete metadata, and extension hook evaluation; for raw write throughput without hooks, use `db.Table(...)` or `db.Raw(...)`.
+- **MySQL 8.4 Leadership**: Oro ranks **#1 in latency on 4 of 7 MySQL benchmarks** (`FirstByCode`, `WhereList`, `UpdateByCode`, `DeleteByCode`) and **#2 on the remaining 3**, with the lowest memory/allocations on `CreateMany100` (`66,947 B / 815 allocs`) and fewest allocations on `PreloadHasMany` (`1,174 allocs/op`).
+- **SQLite List & Memory Efficiency**: Under fair `mattn/go-sqlite3`, Oro leads `WhereList` in both latency and memory, leads `FirstByCode` in memory, and achieves the fewest allocations in `PreloadHasMany` (`1,626 allocs/op`).
+- **Honest Trade-offs**: `Create` and `CreateMany100` in Oro include automatic generated-ID hydration, soft-delete metadata, and extension hook evaluation; for raw write throughput without hooks, use `db.Table(...)` or `db.Raw(...)`.
 
 See [`benchmarks/ormbench/README.md`](benchmarks/ormbench/README.md) for reproduction commands and full methodology.
 

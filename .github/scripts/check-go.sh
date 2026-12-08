@@ -16,7 +16,9 @@ if [[ -n "${unformatted}" ]]; then
   exit 1
 fi
 
-go test ./...
+go test -race ./...
 
 go mod tidy
 git diff --exit-code go.mod go.sum
+
+(cd benchmarks/ormbench && GOWORK=off go test -c -o /dev/null .)

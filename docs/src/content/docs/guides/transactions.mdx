@@ -1,6 +1,6 @@
 ---
 title: Transactions
-description: Callback transactions, manual transactions, nested savepoints, retry, and row locks.
+description: Callback transactions, context transaction propagation, manual transactions, nested savepoints, retry, and row locks.
 ---
 
 ## Callback transaction
@@ -45,6 +45,46 @@ err := db.Transaction(ctx, func(tx *oro.DB) error {
     })
 })
 ```
+
+## Context transaction propagation
+
+When service methods call repository helpers across packages, threading `*oro.DB` as a separate `tx` parameter everywhere can be noisy. `TransactionContext` binds the active transaction into `context.Context` so all `db.Use[T]()` and `db.Table(...)` calls receiving `ctx` automatically join it:
+
+```go
+err := db.TransactionContext(ctx, func(txCtx context.Context) error {
+    // Both helpers use the same root db, but join the transaction via txCtx
+    if err := orderRepo.Create(txCtx, order); err != nil {
+        return err
+    }
+    return stockRepo.Deduct(txCtx, order.Items)
+})
+```
+
+Nested `TransactionContext` calls automatically open a savepoint when `ctx` already carries an active transaction for the same `*oro.DB` runtime:
+
+```go
+err := db.TransactionContext(ctx, func(outerCtx context.Context) error {
+    if _, err := db.Use[Order]().Create(outerCtx, order); err != nil {
+        return err
+    }
+    // Runs inside a SAVEPOINT; rolling back this inner call does not abort outerCtx
+    _ = db.TransactionContext(outerCtx, func(innerCtx context.Context) error {
+        _, err := db.Table("audit_logs").Create(innerCtx, oro.Map{"order_id": order.ID})
+        return err
+    })
+    return nil
+})
+```
+
+Helper functions for manual propagation and inspection:
+
+- `oro.WithTx(ctx, tx)` — attaches a transaction-bound `*oro.DB` (for example from `db.Begin(ctx)`) to `ctx`.
+- `oro.TxFromContext(ctx, db)` — returns the active transaction-bound `*oro.DB` carried by `ctx` for `db`'s runtime, or `nil` when none is active.
+
+Safety guarantees:
+
+- **Runtime isolation**: matching uses `db.runtime` pointer identity, so unrelated `*oro.DB` instances never cross-contaminate transactions.
+- **Fail-closed reuse**: if a top-level transaction context is reused after commit or rollback, subsequent operations fail closed with `oro.ErrClosed` instead of silently running outside the transaction.
 
 ## Manual transaction
 

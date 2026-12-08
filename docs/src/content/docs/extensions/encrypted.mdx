@@ -1,0 +1,90 @@
+---
+title: Encrypted
+description: Transparent AES-256-GCM field encryption with KeyRing rotation, table:column AAD binding, and ModelTransformExtension.
+---
+
+`extensions/encrypted` transparently encrypts configured fields on write and decrypts them on read using authenticated **AES-256-GCM** encryption. Each ciphertext is bound to its `table:column` via Additional Authenticated Data (AAD), preventing cross-column or cross-table ciphertext swapping.
+
+```go
+import "github.com/duxweb/oro/extensions/encrypted"
+```
+
+## KeyRing & key rotation
+
+Create a `KeyRing` with a primary 32-byte AES-256 key and optionally register legacy keys for zero-downtime key rotation:
+
+```go
+ring, err := encrypted.NewKeyRing("v2", primaryKey32Bytes)
+if err != nil {
+    return err
+}
+if err := ring.AddLegacyKey("v1", legacyKey32Bytes); err != nil {
+    return err
+}
+```
+
+- New writes always encrypt with the primary key (`v2`) in the wire format `oroenc:v1:<kid>:<base64url(nonce||ciphertext)>`.
+- Reads automatically look up `<kid>` in the `KeyRing` and decrypt ciphertexts written by older keys (`v1`).
+- Empty strings and legacy unprefixed plaintext values pass through unchanged so you can migrate existing columns incrementally.
+- `EncryptWithAAD` is idempotent for already-authenticated ciphertexts under the same `KeyRing` and AAD, while unauthenticated strings that merely start with `oroenc:v1:` are still encrypted as normal plaintext so callers cannot spoof the prefix.
+
+## Install
+
+Register `encrypted.Extension(ring, encrypted.Fields(...))` in `oro.Config.Extensions`:
+
+```go
+db, err := oro.Open(oro.Config{
+    Connections: map[string]oro.ConnectionConfig{
+        "default": {Driver: sqlite.Open("app.db")},
+    },
+    Extensions: []oro.Extension{
+        encrypted.Extension(ring, encrypted.Fields("Secret", "api_token")),
+    },
+})
+```
+
+`encrypted.Fields(...)` accepts Go field names (e.g. `"Secret"`) or database column names (e.g. `"api_token"`).
+
+## Supported field types & operations
+
+Supported Go field types:
+
+- `string`
+- `*string`
+- `oro.Null[string]`
+- `sql.NullString`
+
+Unsupported field types return `encrypted.ErrUnsupportedFieldType`.
+
+Write coverage (via `ApplyWrite` + `TransformsWriteValues`):
+
+- `Create`, `CreateMany`, `Update`, `Upsert`, and `TableQuery` writes (`db.Table(...).Create / Update / Upsert`).
+
+Read & post-write decryption coverage (via `ModelTransformExtension`):
+
+- `Find`, `First`, `Get`, `Stream`, `Chunk`, `ChunkSeq`, `ChunkByIDSeq`, `LazyByID`, `CursorPaginate`, and `With(...)` eager preloading.
+- In-memory models returned by `Create` and `Upsert` are decrypted immediately after persistence so callers continue working with plaintext.
+
+## ModelTransformExtension
+
+`extensions/encrypted` implements Oro's `oro.ModelTransformExtension` interface:
+
+```go
+type ModelTransformExtension interface {
+    Extension
+    HandlesModel(schema *ModelSchema) bool
+    AfterModelLoad(ctx context.Context, db *DB, schema *ModelSchema, model any) error
+}
+```
+
+`HandlesModel` lets Oro skip models that have no encrypted fields with zero overhead and keeps `CreateMany` batching intact for unaffected models.
+
+## Errors
+
+| Error | Cause |
+| --- | --- |
+| `encrypted.ErrInvalidKey` | Key ID is empty / contains `:`, key is not 32 bytes, or `KeyRing` is nil |
+| `encrypted.ErrUnknownKeyID` | Ciphertext references a key ID not registered in the `KeyRing` |
+| `encrypted.ErrMalformedCiphertext` | Wire payload is truncated or invalid base64url |
+| `encrypted.ErrDecryptionFailed` | AES-256-GCM authentication tag failed (tampered data, wrong key, or mismatched `table:column` AAD) |
+| `encrypted.ErrUnsupportedFieldType` | Configured encrypted field uses an unsupported Go type |

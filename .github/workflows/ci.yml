@@ -3,9 +3,9 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
     branches: [main]
+  workflow_call:
   workflow_dispatch:
 
 env:
@@ -29,32 +29,12 @@ jobs:
       - name: Setup stable Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.27.3'
+          go-version-file: go.mod
           check-latest: true
           cache-dependency-path: go.sum
 
       - name: Run Go checks
         run: .github/scripts/check-go.sh
-
-  race:
-    name: Go race tests
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup stable Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.27.3'
-          check-latest: true
-          cache-dependency-path: go.sum
-
-      - name: Run race tests
-        run: |
-          go version
-          go mod download
-          go test -race ./...
 
   docs:
     name: Docs build

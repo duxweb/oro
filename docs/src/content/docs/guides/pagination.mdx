@@ -1,6 +1,6 @@
 ---
 title: Pagination
-description: Page, Items, Total, Pages, Chunk, Each, and Stream.
+description: Page, SimplePaginate, CursorPaginate, Chunk, ChunkSeq, ChunkByIDSeq, LazyByID, Each, and Stream.
 ---
 
 Oro paginators are lazy. `Paginate(size)` stores the query and page size but does not execute SQL until you call a terminal method.
@@ -108,7 +108,79 @@ Pagination should always have a stable order:
 pager := db.Use[Product]().OrderByDesc("ID").Paginate(20)
 ```
 
-Without ordering, different databases may return different rows. Large offset pagination can also become slow; cursor pagination can be added later if the application needs it.
+Without ordering, different databases may return different rows. For deep pages or high-churn tables where large `OFFSET` becomes slow, prefer `SimplePaginate` (to skip `COUNT(*)`) or `CursorPaginate` (for O(1) keyset paging).
+
+## Simple pagination (no COUNT)
+
+`SimplePaginate(ctx, page, size)` requests `size + 1` rows and trims the extra row to compute `HasMore`, avoiding a `COUNT(*)` query altogether:
+
+```go
+page, err := db.Use[Product]().
+    Where("Status", "active").
+    OrderByDesc("ID").
+    SimplePaginate(ctx, 1, 20)
+```
+
+Returned shape:
+
+```go
+type SimplePage[T any] struct {
+    Items   []T
+    Page    int
+    Size    int
+    HasMore bool
+}
+```
+
+## Cursor pagination (keyset)
+
+`CursorPaginate(ctx, cursor, size)` performs keyset pagination with an opaque URL-safe base64 JSON cursor (`NextCursor` / `PrevCursor`), avoiding `OFFSET` drift and deep-page scans:
+
+```go
+// First page (empty cursor)
+page, err := db.Use[Product]().
+    Where("Status", "active").
+    OrderByDesc("Price").
+    CursorPaginate(ctx, "", 20)
+
+// Next page
+if page.HasNext {
+    nextPage, err := db.Use[Product]().
+        Where("Status", "active").
+        OrderByDesc("Price").
+        CursorPaginate(ctx, page.NextCursor, 20)
+    _ = nextPage
+}
+
+// Previous page
+if page.HasPrev {
+    prevPage, err := db.Use[Product]().
+        Where("Status", "active").
+        OrderByDesc("Price").
+        CursorPaginate(ctx, page.PrevCursor, 20)
+    _ = prevPage
+}
+```
+
+Returned shape:
+
+```go
+type CursorPage[T any] struct {
+    Items      []T
+    NextCursor string
+    PrevCursor string
+    HasNext    bool
+    HasPrev    bool
+    Size       int
+}
+```
+
+Keyset rules and guarantees:
+
+- **Automatic tie-breaker**: defaults to single primary key `ASC` when no `OrderBy` is given, and automatically appends the primary key in the same direction if it is not already the last order column.
+- **NULL-aware tuple comparison**: nullable order columns (pointers, `oro.Null[T]`, `sql.Null*`) generate dialect-aware `IS NULL` / `IS NOT NULL` keyset predicates matching each engine's NULL sort order (SQLite / MySQL `NULLS FIRST` on `ASC`, PostgreSQL `NULLS LAST` on `ASC`).
+- **`Select` and `Join` rules**: if you call `Select(...)`, you must include every column referenced in `OrderBy` as well as the primary key (otherwise Oro returns `ErrInvalidQuery`). When `Join` is present, order and cursor columns are qualified against the base table so column names never become ambiguous.
+- **Constraints**: requires a single-column primary key; `Group`, `Having`, and cross-shard `AllShards` queries are not supported.
 
 ## Chunk
 
@@ -123,6 +195,38 @@ err := db.Use[Product]().
 ```
 
 The callback stops the loop by returning an error.
+
+## Native iterators (`iter.Seq2`)
+
+Oro provides Go `iter.Seq2` streaming methods so you can iterate with `for ... range` and stop immediately on `break`:
+
+- `ChunkSeq(ctx, size) iter.Seq2[[]*T, error]` — offset-based batch streaming; falls back to primary key order if no `OrderBy` is set.
+- `ChunkByIDSeq(ctx, size) iter.Seq2[[]*T, error]` — keyset-paginated batch streaming (`WHERE pk > lastID ORDER BY pk ASC LIMIT size`) for single-PK models. Safe when mutating or deleting matched rows inside the loop, and preserves `SystemWhere` (tenant / soft-delete), `With(...)` eager preloading, and `AfterFind` hooks.
+- `LazyByID(ctx, size) iter.Seq2[*T, error]` — yields one `*T` at a time backed by `ChunkByIDSeq(ctx, size)`.
+
+```go
+// Batch streaming by keyset ID
+for batch, err := range db.Use[Product]().Where("Status", "active").With("Category").ChunkByIDSeq(ctx, 500) {
+    if err != nil {
+        return err
+    }
+    for _, p := range batch {
+        _ = p
+    }
+}
+
+// Single-row lazy streaming (stops immediately on break)
+for product, err := range db.Use[Product]().Where("Status", "active").LazyByID(ctx, 200) {
+    if err != nil {
+        return err
+    }
+    if product.Price == 0 {
+        break
+    }
+}
+```
+
+> When combining `ChunkByIDSeq` or `LazyByID` with an explicit `Select(...)`, include the primary key column so Oro can advance `lastID`.
 
 ## Each
 

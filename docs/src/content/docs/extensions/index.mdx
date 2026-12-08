@@ -25,7 +25,8 @@ An extension can hook into specific lifecycle points:
 | --- | --- |
 | `Install` | validate configuration or initialize state |
 | `ApplyQuery` | append query conditions, such as tenant filters |
-| `ApplyWrite` | inject or validate write values |
+| `ApplyWrite` | inject, validate, or transform write values |
+| `ModelTransformExtension` | transform mapped models after reads, preloads, `Create`, and `Upsert` |
 | `ApplyConnection` | route queries to another connection |
 | `ShardValues` | provide shard routing values |
 | `CacheKeyValues` | add extension state to automatic cache keys |
@@ -76,3 +77,4 @@ type Category struct {
 | [`extensions/metrics`](./metrics/) | export SQL, cache, and transaction events as metrics samples |
 | [`extensions/logroll`](./logroll/) | single-table rolling retention for append-only log data |
 | [`extensions/nestedset`](./nestedset/) | hierarchical data with `ParentID`, `_lft`, `_rgt`, and `Depth` |
+| [`extensions/encrypted`](./encrypted/) | transparent AES-256-GCM field encryption with `KeyRing` key rotation and `table:column` AAD |

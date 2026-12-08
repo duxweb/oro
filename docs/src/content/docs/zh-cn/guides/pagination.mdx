@@ -1,6 +1,6 @@
 ---
 title: 分页与流式读取
-description: Page、Items、Total、Pages、Chunk、Each 和 Stream 的使用方式。
+description: Page、SimplePaginate、CursorPaginate、Chunk、ChunkSeq、ChunkByIDSeq、LazyByID、Each 和 Stream 的使用方式。
 ---
 
 Oro 的分页器是惰性的：`Paginate(size)` 只保存查询和每页数量，不立即执行 SQL。你可以按接口需要决定是否查询总数。
@@ -127,7 +127,79 @@ pager := db.Use[Product]().OrderByDesc("ID").Paginate(20)
 - 数据变化时 offset 分页可能重复或漏数据；
 - 跨分片分页/First 更需要明确排序，否则无法合并结果。
 
-当前版本先提供 offset 分页，不做游标分页。后续如果需要高并发大数据分页，可以再补 cursor/keyset pagination。
+对于不需要总数的列表或大数据深度翻页，推荐使用 `SimplePaginate`（跳过 `COUNT(*)`）或 `CursorPaginate`（O(1) 游标键集分页）。
+
+## 轻量分页（SimplePaginate）
+
+`SimplePaginate(ctx, page, size)` 会多查询 1 行（`size + 1`）来判断 `HasMore`，完全不执行 `COUNT(*)`：
+
+```go
+page, err := db.Use[Product]().
+    Where("Status", "active").
+    OrderByDesc("ID").
+    SimplePaginate(ctx, 1, 20)
+```
+
+返回结构：
+
+```go
+type SimplePage[T any] struct {
+    Items   []T
+    Page    int
+    Size    int
+    HasMore bool
+}
+```
+
+## 游标分页（CursorPaginate）
+
+`CursorPaginate(ctx, cursor, size)` 使用 URL 安全的 base64 JSON 不透明游标（`NextCursor` / `PrevCursor`）执行 keyset 分页，避免深分页 `OFFSET` 扫描和写入抖动导致的重复或漏行：
+
+```go
+// 第一页（cursor 传空字符串）
+page, err := db.Use[Product]().
+    Where("Status", "active").
+    OrderByDesc("Price").
+    CursorPaginate(ctx, "", 20)
+
+// 下一页
+if page.HasNext {
+    nextPage, err := db.Use[Product]().
+        Where("Status", "active").
+        OrderByDesc("Price").
+        CursorPaginate(ctx, page.NextCursor, 20)
+    _ = nextPage
+}
+
+// 上一页
+if page.HasPrev {
+    prevPage, err := db.Use[Product]().
+        Where("Status", "active").
+        OrderByDesc("Price").
+        CursorPaginate(ctx, page.PrevCursor, 20)
+    _ = prevPage
+}
+```
+
+返回结构：
+
+```go
+type CursorPage[T any] struct {
+    Items      []T
+    NextCursor string
+    PrevCursor string
+    HasNext    bool
+    HasPrev    bool
+    Size       int
+}
+```
+
+规则与保证：
+
+- **自动主键兜底**：未指定 `OrderBy` 时默认按单主键升序；若最后一个排序列不是主键，Oro 会自动按相同方向追加主键作为 tie-breaker。
+- **NULL 感知的元组比较**：排序列允许为 `NULL`（指针、`oro.Null[T]`、`sql.Null*`）时，自动按方言排序规则生成 `IS NULL` / `IS NOT NULL` 条件（SQLite / MySQL 升序 `NULLS FIRST`，PostgreSQL 升序 `NULLS LAST`）。
+- **`Select` 与 `Join` 规则**：若显式调用 `Select(...)`，必须包含所有排序列以及主键列（否则返回 `ErrInvalidQuery`）；存在 `Join` 时自动为排序列和游标列加上主表限定符，避免列名歧义。
+- **使用限制**：仅支持单主键模型；不支持 `Group`、`Having` 与跨分片 `AllShards` 查询。
 
 ## Chunk 分块读取
 
@@ -161,6 +233,38 @@ err := db.Table("products").
         return nil
     })
 ```
+
+## 原生迭代器（`iter.Seq2`）
+
+Oro 提供 Go 原生 `iter.Seq2` 流式迭代器，支持直接 `for ... range` 遍历并在 `break` 时立即停止后续查询：
+
+- `ChunkSeq(ctx, size) iter.Seq2[[]*T, error]` — 基于 offset 的分批迭代；未指定 `OrderBy` 时默认按主键排序。
+- `ChunkByIDSeq(ctx, size) iter.Seq2[[]*T, error]` — 基于单主键 keyset（`WHERE pk > lastID ORDER BY pk ASC LIMIT size`）的分批迭代，在循环中更新或删除记录也不会跳行，完整保留 `SystemWhere`（租户 / 软删除）、`With(...)` 预加载和 `AfterFind` 钩子。
+- `LazyByID(ctx, size) iter.Seq2[*T, error]` — 底层基于 `ChunkByIDSeq(ctx, size)`，逐条 yield 单个 `*T`。
+
+```go
+// 按主键 keyset 分批流式读取
+for batch, err := range db.Use[Product]().Where("Status", "active").With("Category").ChunkByIDSeq(ctx, 500) {
+    if err != nil {
+        return err
+    }
+    for _, p := range batch {
+        _ = p
+    }
+}
+
+// 逐条懒加载（break 立即停止）
+for product, err := range db.Use[Product]().Where("Status", "active").LazyByID(ctx, 200) {
+    if err != nil {
+        return err
+    }
+    if product.Price == 0 {
+        break
+    }
+}
+```
+
+> 使用 `ChunkByIDSeq` 或 `LazyByID` 且显式调用了 `Select(...)` 时，必须包含主键列以便推进 `lastID`。
 
 ## Each 逐行处理
 

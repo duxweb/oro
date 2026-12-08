@@ -148,7 +148,8 @@ export default defineConfig({
                 { label: 'Metrics', translations: { 'zh-CN': 'Metrics 指标' }, slug: 'extensions/metrics' },
                 { label: 'Log Roll', translations: { 'zh-CN': 'Log Roll 滚动日志' }, slug: 'extensions/logroll' },
                 { label: 'Translation', translations: { 'zh-CN': 'Translation 多语言模型' }, slug: 'extensions/translation' },
-                { label: 'Nested Set', translations: { 'zh-CN': 'Nested Set 树形结构' }, slug: 'extensions/nestedset' }
+                { label: 'Nested Set', translations: { 'zh-CN': 'Nested Set 树形结构' }, slug: 'extensions/nestedset' },
+                { label: 'Encrypted', translations: { 'zh-CN': 'Encrypted 透明字段加密' }, slug: 'extensions/encrypted' }
               ]
             }
           ]

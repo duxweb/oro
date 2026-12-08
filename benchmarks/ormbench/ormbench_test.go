@@ -24,6 +24,8 @@ import (
 	"github.com/uptrace/bun/dialect/sqlitedialect"
 	"github.com/uptrace/bun/driver/sqliteshim"
 	"github.com/uptrace/bun/schema"
+	laraveldb "go.laravel.com/db"
+	laravelmodel "go.laravel.com/model"
 	gormmysql "gorm.io/driver/mysql"
 	gormpostgres "gorm.io/driver/postgres"
 	gormsqlite "gorm.io/driver/sqlite"
@@ -82,6 +84,19 @@ type bunBenchProduct struct {
 	DeletedAt     time.Time `bun:",soft_delete,nullzero"`
 }
 
+type laravelBenchProduct struct {
+	ID        int64
+	Code      string
+	Price     uint
+	CreatedAt time.Time
+	UpdatedAt time.Time
+	DeletedAt *time.Time
+}
+
+func (laravelBenchProduct) TableName() string {
+	return "products"
+}
+
 type benchCase struct {
 	name string
 	run  func(*testing.B)
@@ -93,6 +108,7 @@ func BenchmarkCreate(b *testing.B) {
 		{name: "GORM", run: benchGORMCreate},
 		{name: "XORM", run: benchXORMCreate},
 		{name: "Bun", run: benchBunCreate},
+		{name: "LaravelGo", run: benchLaravelCreate},
 	})
 }
 
@@ -102,6 +118,7 @@ func BenchmarkCreateMany100(b *testing.B) {
 		{name: "GORM", run: benchGORMCreateMany100},
 		{name: "XORM", run: benchXORMCreateMany100},
 		{name: "Bun", run: benchBunCreateMany100},
+		{name: "LaravelGo", run: benchLaravelCreateMany100},
 	})
 }
 
@@ -111,6 +128,7 @@ func BenchmarkFirstByCode(b *testing.B) {
 		{name: "GORM", run: benchGORMFirstByCode},
 		{name: "XORM", run: benchXORMFirstByCode},
 		{name: "Bun", run: benchBunFirstByCode},
+		{name: "LaravelGo", run: benchLaravelFirstByCode},
 	})
 }
 
@@ -120,6 +138,7 @@ func BenchmarkWhereList(b *testing.B) {
 		{name: "GORM", run: benchGORMWhereList},
 		{name: "XORM", run: benchXORMWhereList},
 		{name: "Bun", run: benchBunWhereList},
+		{name: "LaravelGo", run: benchLaravelWhereList},
 	})
 }
 
@@ -129,6 +148,7 @@ func BenchmarkUpdateByCode(b *testing.B) {
 		{name: "GORM", run: benchGORMUpdateByCode},
 		{name: "XORM", run: benchXORMUpdateByCode},
 		{name: "Bun", run: benchBunUpdateByCode},
+		{name: "LaravelGo", run: benchLaravelUpdateByCode},
 	})
 }
 
@@ -138,6 +158,7 @@ func BenchmarkDeleteByCode(b *testing.B) {
 		{name: "GORM", run: benchGORMDeleteByCode},
 		{name: "XORM", run: benchXORMDeleteByCode},
 		{name: "Bun", run: benchBunDeleteByCode},
+		{name: "LaravelGo", run: benchLaravelDeleteByCode},
 	})
 }
 
@@ -609,6 +630,119 @@ func benchBunDeleteByCode(b *testing.B) {
 	}
 }
 
+func benchLaravelCreate(b *testing.B) {
+	ctx, conn := openLaravelBenchDB(b, context.Background())
+	defer closeLaravelBenchDB(b, conn)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for index := 0; index < b.N; index++ {
+		product := laravelBenchProduct{
+			Code:  createCode(index),
+			Price: uint(index % 1000),
+		}
+		if err := laravelmodel.Create(ctx, &product); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func benchLaravelCreateMany100(b *testing.B) {
+	ctx, conn := openLaravelBenchDB(b, context.Background())
+	defer closeLaravelBenchDB(b, conn)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for index := 0; index < b.N; index++ {
+		products := makeLaravelBenchProducts(createManyCode(index), 100)
+		if err := laravelmodel.CreateMany(ctx, products); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func benchLaravelFirstByCode(b *testing.B) {
+	ctx, conn := openLaravelBenchDB(b, context.Background())
+	defer closeLaravelBenchDB(b, conn)
+	seedLaravelProducts(b, ctx, seedRows)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for index := 0; index < b.N; index++ {
+		product, err := laravelmodel.Query[laravelBenchProduct]().
+			WhereEq("code", seedCode(index)).
+			First(ctx)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if product.ID == 0 {
+			b.Fatal("expected product")
+		}
+	}
+}
+
+func benchLaravelWhereList(b *testing.B) {
+	ctx, conn := openLaravelBenchDB(b, context.Background())
+	defer closeLaravelBenchDB(b, conn)
+	seedLaravelProducts(b, ctx, seedRows)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for index := 0; index < b.N; index++ {
+		products, err := laravelmodel.Query[laravelBenchProduct]().
+			WhereGe("price", uint(index%100)).
+			OrderBy("id").
+			Limit(20).
+			Get(ctx)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(products) == 0 {
+			b.Fatal("expected products")
+		}
+	}
+}
+
+func benchLaravelUpdateByCode(b *testing.B) {
+	ctx, conn := openLaravelBenchDB(b, context.Background())
+	defer closeLaravelBenchDB(b, conn)
+	seedLaravelProducts(b, ctx, seedRows)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for index := 0; index < b.N; index++ {
+		affected, err := laravelmodel.Query[laravelBenchProduct]().
+			WhereEq("code", seedCode(index)).
+			Update(ctx, laraveldb.Values{"price": uint(index)})
+		if err != nil {
+			b.Fatal(err)
+		}
+		if affected != 1 {
+			b.Fatalf("expected 1 affected row, got %d", affected)
+		}
+	}
+}
+
+func benchLaravelDeleteByCode(b *testing.B) {
+	ctx, conn := openLaravelBenchDB(b, context.Background())
+	defer closeLaravelBenchDB(b, conn)
+	seedLaravelProductsWithCode(b, ctx, b.N, deleteCode)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for index := 0; index < b.N; index++ {
+		affected, err := laravelmodel.Query[laravelBenchProduct]().
+			WhereEq("code", deleteCode(index)).
+			Delete(ctx)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if affected != 1 {
+			b.Fatalf("expected 1 affected row, got %d", affected)
+		}
+	}
+}
+
 func openOroBenchDB(b *testing.B, ctx context.Context) *oro.DB {
 	b.Helper()
 	config := currentBenchConfig()
@@ -776,6 +910,107 @@ func seedBunProductsWithCode(b *testing.B, ctx context.Context, db *bun.DB, coun
 	if _, err := db.NewInsert().Model(&products).Exec(ctx); err != nil {
 		b.Fatal(err)
 	}
+}
+
+type laravelBenchDriver struct {
+	config benchDriverConfig
+}
+
+func (laravelBenchDriver) Schemes() []string {
+	return []string{"bench"}
+}
+
+func (d laravelBenchDriver) Open(_ laraveldb.Config) (*sql.DB, laraveldb.Dialect, error) {
+	pool, err := sql.Open(d.config.sqlDriverName(), d.config.sqlDSN())
+	if err != nil {
+		return nil, 0, err
+	}
+	switch d.config.name {
+	case "mysql":
+		return pool, laraveldb.MySQL, nil
+	case "pgsql":
+		return pool, laraveldb.Postgres, nil
+	default:
+		pool.SetMaxOpenConns(1)
+		pool.SetMaxIdleConns(1)
+		pool.SetConnMaxIdleTime(0)
+		return pool, laraveldb.SQLite, nil
+	}
+}
+
+func (laravelBenchDriver) Failure(error) laraveldb.Failure { return laraveldb.OtherFailure }
+func (laravelBenchDriver) Code(error) string               { return "" }
+
+func openLaravelRawConn(b *testing.B, ctx context.Context) (context.Context, *laraveldb.DB) {
+	b.Helper()
+	config := currentBenchConfig()
+	conn, err := laraveldb.Open(laraveldb.Config{URL: "bench:default"}, laravelBenchDriver{config: config})
+	if err != nil {
+		b.Fatal(err)
+	}
+	return conn.Context(ctx), conn
+}
+
+func openLaravelBenchDB(b *testing.B, ctx context.Context) (context.Context, *laraveldb.DB) {
+	b.Helper()
+	ctx, conn := openLaravelRawConn(b, ctx)
+	resetLaravelBenchTables(b, ctx, conn)
+	idCol, tsCol := "integer primary key autoincrement", "datetime"
+	switch conn.Dialect() {
+	case laraveldb.Postgres:
+		idCol, tsCol = "bigserial primary key", "timestamp(6)"
+	case laraveldb.MySQL, laraveldb.MariaDB:
+		idCol, tsCol = "bigint unsigned auto_increment primary key", "datetime(6)"
+	}
+	ddl := "create table products (id " + idCol + ", code varchar(191) not null unique, price integer not null default 0, created_at " + tsCol + " null, updated_at " + tsCol + " null, deleted_at " + tsCol + " null)"
+	if _, err := conn.Exec(ctx, ddl); err != nil {
+		b.Fatal(err)
+	}
+	return ctx, conn
+}
+
+func closeLaravelBenchDB(b *testing.B, conn *laraveldb.DB) {
+	b.Helper()
+	if err := conn.Close(); err != nil {
+		b.Fatal(err)
+	}
+}
+
+func resetLaravelBenchTables(b *testing.B, ctx context.Context, conn *laraveldb.DB) {
+	b.Helper()
+	for _, statement := range currentBenchConfig().resetSQL() {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func seedLaravelProducts(b *testing.B, ctx context.Context, count int) {
+	b.Helper()
+	seedLaravelProductsWithCode(b, ctx, count, seedCode)
+}
+
+func seedLaravelProductsWithCode(b *testing.B, ctx context.Context, count int, code func(int) string) {
+	b.Helper()
+	const batchSize = 500
+	for offset := 0; offset < count; offset += batchSize {
+		end := min(offset+batchSize, count)
+		products := make([]laravelBenchProduct, 0, end-offset)
+		for index := offset; index < end; index++ {
+			products = append(products, laravelBenchProduct{Code: code(index), Price: uint(index % 1000)})
+		}
+		if err := laravelmodel.CreateMany(ctx, products); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func makeLaravelBenchProducts(code func(int) string, count int) []laravelBenchProduct {
+	products := make([]laravelBenchProduct, 0, count)
+	for index := 0; index < count; index++ {
+		products = append(products, laravelBenchProduct{Code: code(index), Price: uint(index % 1000)})
+	}
+	return products
 }
 
 func resetOroBenchTables(b *testing.B, ctx context.Context, db *oro.DB) {
