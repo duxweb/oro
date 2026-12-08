@@ -214,8 +214,8 @@ func (c *Compiler) CompileSelect(stmt oro.SelectAST) (oro.CompiledSQL, error) {
 		placeholderIndex = nextIndex
 	}
 
-	if len(stmt.Where) > 0 {
-		where, whereArgs, err := c.compileWhere(stmt.Where, placeholderIndex)
+	if len(stmt.Where) > 0 || len(stmt.SystemWhere) > 0 {
+		where, whereArgs, err := c.compileScopedWhere(stmt.Where, stmt.SystemWhere, placeholderIndex)
 		if err != nil {
 			return oro.CompiledSQL{}, err
 		}
@@ -582,7 +582,7 @@ func (c *Compiler) CompileUpdate(stmt oro.UpdateAST) (oro.CompiledSQL, error) {
 		args = append(args, setArgs...)
 		placeholderIndex = nextIndex
 	}
-	where, whereArgs, err := c.compileWhere(stmt.Where, placeholderIndex)
+	where, whereArgs, err := c.compileScopedWhere(stmt.Where, stmt.SystemWhere, placeholderIndex)
 	if err != nil {
 		return oro.CompiledSQL{}, err
 	}
@@ -610,7 +610,7 @@ func (c *Compiler) CompileSet(column string, value any, placeholderIndex int) (s
 
 func (c *Compiler) CompileDelete(stmt oro.DeleteAST) (oro.CompiledSQL, error) {
 	sql := "delete from " + c.QuoteIdent(stmt.Table)
-	where, args, err := c.compileWhere(stmt.Where, 1)
+	where, args, err := c.compileScopedWhere(stmt.Where, stmt.SystemWhere, 1)
 	if err != nil {
 		return oro.CompiledSQL{}, err
 	}
@@ -618,6 +618,43 @@ func (c *Compiler) CompileDelete(stmt oro.DeleteAST) (oro.CompiledSQL, error) {
 		sql += " where " + where
 	}
 	return oro.CompiledSQL{SQL: sql, Args: args}, nil
+}
+
+// compileScopedWhere compiles user predicates (Where) and system-enforced
+// predicates (SystemWhere). Whenever both layers are non-empty, it structurally
+// emits "(<Where>) and (<SystemWhere>)" so OR/raw precedence leaks across
+// tenant, soft-delete, optimistic-lock, or relation scopes are impossible.
+func (c *Compiler) compileScopedWhere(userWhere []oro.Condition, systemWhere []oro.Condition, start int) (string, []any, error) {
+	if len(userWhere) == 0 && len(systemWhere) == 0 {
+		return "", nil, nil
+	}
+	if len(systemWhere) == 0 {
+		return c.compileWhere(userWhere, start)
+	}
+	if len(userWhere) == 0 {
+		return c.compileWhere(systemWhere, start)
+	}
+	userSQL, userArgs, err := c.compileWhere(userWhere, start)
+	if err != nil {
+		return "", nil, err
+	}
+	sysSQL, sysArgs, err := c.compileWhere(systemWhere, start+len(userArgs))
+	if err != nil {
+		return "", nil, err
+	}
+	switch {
+	case userSQL != "" && sysSQL != "":
+		args := make([]any, 0, len(userArgs)+len(sysArgs))
+		args = append(args, userArgs...)
+		args = append(args, sysArgs...)
+		return "(" + userSQL + ") and (" + sysSQL + ")", args, nil
+	case userSQL != "":
+		return userSQL, userArgs, nil
+	case sysSQL != "":
+		return sysSQL, sysArgs, nil
+	default:
+		return "", nil, nil
+	}
 }
 
 func (c *Compiler) compileWhere(conditions []oro.Condition, start int) (string, []any, error) {

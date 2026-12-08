@@ -788,7 +788,8 @@ func (query *ModelQuery[T]) Restore(ctx context.Context) (int64, error) {
 	}
 
 	spec.Where = withoutSoftDeleteConditions(spec.Where, field.Column)
-	spec.Where = AppendScopedConditions(spec.Where, isNotNullCondition(field.Column))
+	spec.SystemWhere = withoutSoftDeleteConditions(spec.SystemWhere, field.Column)
+	spec.SystemWhere = AppendScopedConditions(spec.SystemWhere, isNotNullCondition(field.Column))
 	values := Map{field.Name: nil}
 	return query.restoreInTransaction(ctx, spec, schema, values)
 }

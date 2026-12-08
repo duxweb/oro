@@ -7,18 +7,19 @@ type Statement interface {
 }
 
 type SelectAST struct {
-	Table  string
-	Alias  string
-	From   SourceAST
-	Joins  []JoinAST
-	Where  []Condition
-	Select []SelectExpr
-	Group  []string
-	Having []Condition
-	Order  []OrderExpr
-	Limit  *int
-	Offset *int
-	Lock   LockSpec
+	Table       string
+	Alias       string
+	From        SourceAST
+	Joins       []JoinAST
+	Where       []Condition
+	SystemWhere []Condition
+	Select      []SelectExpr
+	Group       []string
+	Having      []Condition
+	Order       []OrderExpr
+	Limit       *int
+	Offset      *int
+	Lock        LockSpec
 }
 
 func (SelectAST) statementNode() {}
@@ -90,16 +91,18 @@ type InsertAST struct {
 func (InsertAST) statementNode() {}
 
 type UpdateAST struct {
-	Table  string
-	Values internaltypes.Map
-	Where  []Condition
+	Table       string
+	Values      internaltypes.Map
+	Where       []Condition
+	SystemWhere []Condition
 }
 
 func (UpdateAST) statementNode() {}
 
 type DeleteAST struct {
-	Table string
-	Where []Condition
+	Table       string
+	Where       []Condition
+	SystemWhere []Condition
 }
 
 func (DeleteAST) statementNode() {}

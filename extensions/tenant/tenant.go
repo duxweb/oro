@@ -185,7 +185,7 @@ func (extension extension) ApplyQuery(ctx context.Context, db *oro.DB, spec *oro
 		}
 		scoped = append(scoped, oro.Condition{Field: column, Op: "=", Value: value})
 	}
-	spec.Where = oro.AppendScopedConditions(spec.Where, scoped...)
+	spec.SystemWhere = oro.AppendScopedConditions(spec.SystemWhere, scoped...)
 	return nil
 }
 

@@ -122,6 +122,14 @@ func selectSQLCacheKey(dialect string, stmt SelectAST) (string, []any, bool) {
 	if !ok {
 		return "", nil, false
 	}
+	var sysArgs []any
+	var sysShape string
+	if len(stmt.SystemWhere) > 0 {
+		sysArgs, sysShape, ok = simpleConditionsArgs(dialect, stmt.SystemWhere)
+		if !ok {
+			return "", nil, false
+		}
+	}
 	key := strings.Builder{}
 	key.WriteString("s|")
 	key.WriteString(dialect)
@@ -133,12 +141,19 @@ func selectSQLCacheKey(dialect string, stmt SelectAST) (string, []any, bool) {
 	appendSelectShape(&key, stmt.Select)
 	key.WriteString("|w:")
 	key.WriteString(whereShape)
+	if sysShape != "" {
+		key.WriteString("|sw:")
+		key.WriteString(sysShape)
+	}
 	key.WriteString("|o:")
 	appendOrderShape(&key, stmt.Order)
 	key.WriteString("|l:")
 	appendIntPointerShape(&key, stmt.Limit)
 	key.WriteString("|f:")
 	appendIntPointerShape(&key, stmt.Offset)
+	if len(sysArgs) > 0 {
+		whereArgs = append(whereArgs, sysArgs...)
+	}
 	return key.String(), whereArgs, true
 }
 
@@ -186,7 +201,7 @@ func updateSQLCacheKey(dialect string, stmt UpdateAST) (string, []any, bool) {
 		return "", nil, false
 	}
 	keys := sortedSQLMapKeys(stmt.Values)
-	args := make([]any, 0, len(keys)+len(stmt.Where))
+	args := make([]any, 0, len(keys)+len(stmt.Where)+len(stmt.SystemWhere))
 	key := strings.Builder{}
 	key.WriteString("u|")
 	key.WriteString(dialect)
@@ -208,9 +223,24 @@ func updateSQLCacheKey(dialect string, stmt UpdateAST) (string, []any, bool) {
 	if !ok {
 		return "", nil, false
 	}
+	var sysArgs []any
+	var sysShape string
+	if len(stmt.SystemWhere) > 0 {
+		sysArgs, sysShape, ok = simpleConditionsArgs(dialect, stmt.SystemWhere)
+		if !ok {
+			return "", nil, false
+		}
+	}
 	key.WriteString("|w:")
 	key.WriteString(whereShape)
+	if sysShape != "" {
+		key.WriteString("|sw:")
+		key.WriteString(sysShape)
+	}
 	args = append(args, whereArgs...)
+	if len(sysArgs) > 0 {
+		args = append(args, sysArgs...)
+	}
 	return key.String(), args, true
 }
 
@@ -219,7 +249,21 @@ func deleteSQLCacheKey(dialect string, stmt DeleteAST) (string, []any, bool) {
 	if !ok {
 		return "", nil, false
 	}
+	var sysArgs []any
+	var sysShape string
+	if len(stmt.SystemWhere) > 0 {
+		sysArgs, sysShape, ok = simpleConditionsArgs(dialect, stmt.SystemWhere)
+		if !ok {
+			return "", nil, false
+		}
+	}
 	key := "d|" + dialect + "|" + stmt.Table + "|w:" + whereShape
+	if sysShape != "" {
+		key += "|sw:" + sysShape
+	}
+	if len(sysArgs) > 0 {
+		whereArgs = append(whereArgs, sysArgs...)
+	}
 	return key, whereArgs, true
 }
 

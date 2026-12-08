@@ -656,6 +656,9 @@ func resolveQuerySources(ctx context.Context, db *DB, spec *QuerySpec) error {
 	if err := resolveConditionSources(ctx, db, spec.Where); err != nil {
 		return err
 	}
+	if err := resolveConditionSources(ctx, db, spec.SystemWhere); err != nil {
+		return err
+	}
 	if err := resolveConditionSources(ctx, db, spec.Having); err != nil {
 		return err
 	}
@@ -1696,6 +1699,7 @@ func cloneQuerySpec(spec QuerySpec) QuerySpec {
 	clone := spec
 	clone.From = cloneSourceAST(spec.From)
 	clone.Where = cloneConditions(spec.Where)
+	clone.SystemWhere = cloneConditions(spec.SystemWhere)
 	clone.Select = cloneSelectExprs(spec.Select)
 	clone.Joins = cloneJoinASTs(spec.Joins)
 	clone.Group = append([]string(nil), spec.Group...)
@@ -1791,6 +1795,7 @@ func cloneSelectAST(ast SelectAST) SelectAST {
 	clone.From = cloneSourceAST(ast.From)
 	clone.Joins = cloneJoinASTs(ast.Joins)
 	clone.Where = cloneConditions(ast.Where)
+	clone.SystemWhere = cloneConditions(ast.SystemWhere)
 	clone.Select = cloneSelectExprs(ast.Select)
 	clone.Group = append([]string(nil), ast.Group...)
 	clone.Having = cloneConditions(ast.Having)
@@ -1814,9 +1819,9 @@ func applySoftDeleteScope(schema *ModelSchema, spec *QuerySpec, mode softDeleteM
 	field := softDeleteField.Column
 	switch mode {
 	case softDeleteDefault:
-		spec.Where = AppendScopedConditions(spec.Where, isNullCondition(field))
+		spec.SystemWhere = AppendScopedConditions(spec.SystemWhere, isNullCondition(field))
 	case softDeleteOnly:
-		spec.Where = AppendScopedConditions(spec.Where, isNotNullCondition(field))
+		spec.SystemWhere = AppendScopedConditions(spec.SystemWhere, isNotNullCondition(field))
 	}
 }
 
@@ -1865,9 +1870,9 @@ func applyQualifiedSoftDeleteScope(schema *ModelSchema, spec *QuerySpec, qualifi
 	}
 	switch mode {
 	case softDeleteDefault:
-		spec.Where = AppendScopedConditions(spec.Where, isNullCondition(field))
+		spec.SystemWhere = AppendScopedConditions(spec.SystemWhere, isNullCondition(field))
 	case softDeleteOnly:
-		spec.Where = AppendScopedConditions(spec.Where, isNotNullCondition(field))
+		spec.SystemWhere = AppendScopedConditions(spec.SystemWhere, isNotNullCondition(field))
 	}
 }
 
@@ -2235,7 +2240,7 @@ func applyOptimisticLock(schema *ModelSchema, spec *QuerySpec, values Map, optio
 	if _, ok := values[field.Column]; ok {
 		return &Error{Op: "update", Kind: ErrInvalidArgument, Model: schema.Name, Table: schema.Table, Field: field.Name}
 	}
-	spec.Where = AppendScopedConditions(spec.Where, Condition{Field: field.Column, Op: "=", Value: options.version.Value})
+	spec.SystemWhere = AppendScopedConditions(spec.SystemWhere, Condition{Field: field.Column, Op: "=", Value: options.version.Value})
 	values[field.Column] = Increment(1)
 	return nil
 }

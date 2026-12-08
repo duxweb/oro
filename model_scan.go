@@ -992,6 +992,41 @@ func scanTypedStructRow[T any](rows *modelRows, model *T, plan cachedModelScanPl
 	return nil
 }
 
+// scanDirectStructRow scans the current SQL row directly into a struct at
+// basePtr using the cached column-to-field plan, avoiding intermediate Map
+// allocation when the target reflect.Type is known at runtime (e.g. relation
+// preloading).
+func scanDirectStructRow(rows *modelRows, basePtr unsafe.Pointer, structValue reflect.Value, plan cachedModelScanPlan, buf *modelScanBuffer, loc *time.Location) error {
+	mappers := plan.mappers
+	for i := range mappers {
+		m := &mappers[i]
+		if m.directKind > scanKindScanner {
+			buf.slots[i].ptr = unsafe.Add(basePtr, m.offset)
+		} else if m.directKind == scanKindScanner {
+			buf.dests[i] = reflect.NewAt(m.fieldType, unsafe.Add(basePtr, m.offset)).Interface()
+		}
+	}
+	if err := rows.Scan(buf.dests...); err != nil {
+		return &Error{Op: "scan", Kind: ErrScan, Cause: err}
+	}
+	if !plan.hasFallback {
+		return nil
+	}
+	for i, mapper := range mappers {
+		if mapper.directKind != scanKindFallback {
+			continue
+		}
+		fieldValue, ok := fieldByIndexSafe(structValue, mapper.fieldIndex)
+		if !ok || !fieldValue.IsValid() || !fieldValue.CanSet() {
+			continue
+		}
+		if err := assignScannedModelValue(fieldValue, buf.values[i], mapper, loc); err != nil {
+			return &Error{Op: "map", Kind: ErrScan, Field: mapper.fieldName, Cause: err}
+		}
+	}
+	return nil
+}
+
 func scanModelRow[T any](rows *modelRows, model *T, schema *ModelSchema, mappers []modelColumnMapper, values []any, dests []any) error {
 	return scanStructRow(rows, model, schema, mappers, values, dests)
 }

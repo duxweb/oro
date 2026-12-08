@@ -88,9 +88,10 @@ type QuerySpec struct {
 	Table      string
 	Alias      string
 	From       SourceAST
-	ModelName  string
-	Where      []Condition
-	Select     []SelectExpr
+	ModelName   string
+	Where       []Condition
+	SystemWhere []Condition
+	Select      []SelectExpr
 	SelectErr  error
 	Joins      []JoinAST
 	Group      []string

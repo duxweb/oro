@@ -63,6 +63,7 @@ func (resolver *tableNameResolver) ApplyQuery(spec *QuerySpec) {
 		resolver.applySelectExpr(context, &spec.Select[index])
 	}
 	resolver.applyConditions(context, spec.Where)
+	resolver.applyConditions(context, spec.SystemWhere)
 	resolver.applyConditions(context, spec.Having)
 	for index := range spec.Joins {
 		resolver.applyJoinConditions(context, spec.Joins[index].Conditions)
@@ -201,6 +202,7 @@ func (resolver *tableNameResolver) applySelect(ast *SelectAST) {
 		resolver.applySelectExpr(context, &ast.Select[index])
 	}
 	resolver.applyConditions(context, ast.Where)
+	resolver.applyConditions(context, ast.SystemWhere)
 	resolver.applyConditions(context, ast.Having)
 	for index := range ast.Joins {
 		resolver.applyJoinConditions(context, ast.Joins[index].Conditions)

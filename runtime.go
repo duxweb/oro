@@ -165,7 +165,7 @@ func resolveFactory(config Config) Factory {
 type noopQueryPlanner struct{}
 
 func (noopQueryPlanner) BuildSelect(spec QuerySpec) (Statement, error) {
-	return SelectAST{Table: spec.Table, Alias: spec.Alias, From: spec.From, Joins: spec.Joins, Where: spec.Where, Select: spec.Select, Group: spec.Group, Having: spec.Having, Order: spec.Order, Limit: spec.Limit, Offset: spec.Offset, Lock: spec.Lock}, nil
+	return SelectAST{Table: spec.Table, Alias: spec.Alias, From: spec.From, Joins: spec.Joins, Where: spec.Where, SystemWhere: spec.SystemWhere, Select: spec.Select, Group: spec.Group, Having: spec.Having, Order: spec.Order, Limit: spec.Limit, Offset: spec.Offset, Lock: spec.Lock}, nil
 }
 
 func (noopQueryPlanner) BuildInsert(spec WriteSpec) (Statement, error) {
@@ -181,11 +181,11 @@ func (noopQueryPlanner) BuildUpdate(spec WriteSpec) (Statement, error) {
 	if len(spec.Values) > 0 {
 		values = spec.Values[0]
 	}
-	return UpdateAST{Table: spec.Table, Values: values, Where: spec.Where}, nil
+	return UpdateAST{Table: spec.Table, Values: values, Where: spec.Where, SystemWhere: spec.SystemWhere}, nil
 }
 
 func (noopQueryPlanner) BuildDelete(spec WriteSpec) (Statement, error) {
-	return DeleteAST{Table: spec.Table, Where: spec.Where}, nil
+	return DeleteAST{Table: spec.Table, Where: spec.Where, SystemWhere: spec.SystemWhere}, nil
 }
 
 type Registry struct {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"sync"
 	"unsafe"
@@ -106,21 +107,13 @@ func loadBelongsTo(ctx context.Context, db *DB, sourceSchema *ModelSchema, model
 		}
 		return nil
 	}
-	rows, nestedWith, err := relationRows(ctx, db, targetSchema, targetField.Column, keys, callback)
+	items, nestedWith, err := relationModels(ctx, db, targetSchema, targetField, keys, callback)
 	if err != nil {
 		return err
 	}
-	byKey := map[any]any{}
-	for _, row := range rows {
-		key := comparableKey(row[targetField.Column])
-		if key == nil {
-			continue
-		}
-		target, err := newMappedModel(db, targetSchema, row)
-		if err != nil {
-			return err
-		}
-		byKey[key] = target
+	byKey := make(map[any]any, len(items))
+	for _, item := range items {
+		byKey[item.key] = item.model
 	}
 	if len(nestedWith) > 0 {
 		targets := make([]any, 0, len(byKey))
@@ -131,12 +124,14 @@ func loadBelongsTo(ctx context.Context, db *DB, sourceSchema *ModelSchema, model
 			return err
 		}
 	}
+	sourceOffset, sourceDirect := directStructFieldOffset(sourceSchema.Type, sourceField.Index)
+	sourceFieldType := fieldTypeByIndex(sourceSchema, sourceField.Index)
 	for _, model := range models {
-		sourceKey, err := modelFieldValueByIndex(model, sourceField.Name, sourceField.Index)
+		sourceKey, err := extractModelComparableKey(model, sourceSchema.Type, sourceFieldType, sourceOffset, sourceDirect, sourceField.Name, sourceField.Index)
 		if err != nil {
 			return err
 		}
-		loaded := loadedRelation{one: byKey[comparableKey(sourceKey)], loaded: true}
+		loaded := loadedRelation{one: byKey[sourceKey], loaded: true}
 		if err := setLoadedRelation(model, relation.Name, loaded); err != nil {
 			return err
 		}
@@ -174,35 +169,34 @@ func loadHas(ctx context.Context, db *DB, sourceSchema *ModelSchema, models []an
 		}
 		return nil
 	}
-	rows, nestedWith, err := relationRows(ctx, db, targetSchema, targetField.Column, keys, callback)
+	items, nestedWith, err := relationModels(ctx, db, targetSchema, targetField, keys, callback)
 	if err != nil {
 		return err
 	}
-	grouped := map[any][]any{}
-	targets := []any{}
-	for _, row := range rows {
-		key := comparableKey(row[targetField.Column])
-		if key == nil {
-			continue
+	grouped := make(map[any][]any, len(keys))
+	var targets []any
+	if len(nestedWith) > 0 {
+		targets = make([]any, 0, len(items))
+	}
+	for _, item := range items {
+		if len(nestedWith) > 0 {
+			targets = append(targets, item.model)
 		}
-		target, err := newMappedModel(db, targetSchema, row)
-		if err != nil {
-			return err
-		}
-		targets = append(targets, target)
-		grouped[key] = append(grouped[key], target)
+		grouped[item.key] = append(grouped[item.key], item.model)
 	}
 	if len(nestedWith) > 0 {
 		if err := loadAnyModelRelations(ctx, db, targetSchema, targets, nestedWith); err != nil {
 			return err
 		}
 	}
+	sourceOffset, sourceDirect := directStructFieldOffset(sourceSchema.Type, sourceField.Index)
+	sourceFieldType := fieldTypeByIndex(sourceSchema, sourceField.Index)
 	for _, model := range models {
-		sourceKey, err := modelFieldValueByIndex(model, sourceField.Name, sourceField.Index)
+		sourceKey, err := extractModelComparableKey(model, sourceSchema.Type, sourceFieldType, sourceOffset, sourceDirect, sourceField.Name, sourceField.Index)
 		if err != nil {
 			return err
 		}
-		items := grouped[comparableKey(sourceKey)]
+		items := grouped[sourceKey]
 		var loaded loadedRelation
 		if many {
 			if items == nil {
@@ -275,14 +269,14 @@ func relationThroughRows(ctx context.Context, db *DB, spec QuerySpec, column str
 	}
 	size := relationBatchSize(db)
 	rows := []Map{}
-	baseWhere := append([]Condition(nil), spec.Where...)
+	baseSystemWhere := append([]Condition(nil), spec.SystemWhere...)
 	for start := 0; start < len(keys); start += size {
 		end := start + size
 		if end > len(keys) {
 			end = len(keys)
 		}
 		chunkSpec := cloneQuerySpec(spec)
-		chunkSpec.Where = append([]Condition{{Field: column, Op: "in_values", Value: keys[start:end]}}, baseWhere...)
+		chunkSpec.SystemWhere = append([]Condition{{Field: column, Op: "in_values", Value: keys[start:end]}}, baseSystemWhere...)
 		chunkRows, err := queryRows(ctx, db, chunkSpec)
 		if err != nil {
 			return nil, err
@@ -292,7 +286,41 @@ func relationThroughRows(ctx context.Context, db *DB, spec QuerySpec, column str
 	return rows, nil
 }
 
-func relationRowsWithConditions(ctx context.Context, db *DB, schema *ModelSchema, conditions []Condition, callback func(*RelationQuery)) ([]Map, []WithSpec, error) {
+type loadedTargetModel struct {
+	key   any
+	model any
+}
+
+func relationModels(ctx context.Context, db *DB, schema *ModelSchema, keyField FieldSchema, keys []any, callback func(*RelationQuery)) ([]loadedTargetModel, []WithSpec, error) {
+	if len(keys) == 0 {
+		return nil, nil, nil
+	}
+	size := relationBatchSize(db)
+	var items []loadedTargetModel
+	var nestedWith []WithSpec
+	for start := 0; start < len(keys); start += size {
+		end := start + size
+		if end > len(keys) {
+			end = len(keys)
+		}
+		conditions := []Condition{{Field: keyField.Column, Op: "in_values", Value: keys[start:end]}}
+		chunkItems, chunkWith, err := relationModelsWithConditions(ctx, db, schema, keyField, conditions, callback)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(items) == 0 {
+			items = chunkItems
+		} else {
+			items = append(items, chunkItems...)
+		}
+		if nestedWith == nil && len(chunkWith) > 0 {
+			nestedWith = chunkWith
+		}
+	}
+	return items, nestedWith, nil
+}
+
+func prepareRelationQuery(ctx context.Context, db *DB, schema *ModelSchema, conditions []Condition, callback func(*RelationQuery)) (*RelationQuery, error) {
 	query := &RelationQuery{db: db, schema: schema, spec: QuerySpec{
 		Connection: db.session.connection,
 		Table:      schema.Table,
@@ -303,35 +331,258 @@ func relationRowsWithConditions(ctx context.Context, db *DB, schema *ModelSchema
 	if callback != nil {
 		callback(query)
 		if query.spec.SelectErr != nil {
-			return nil, nil, query.spec.SelectErr
+			return nil, query.spec.SelectErr
 		}
 		resolved, err := resolveRelationFilterConditions(ctx, db, schema, query.spec, query.spec.Where)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		converted, err := convertModelConditions(schema, resolved)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		query.spec.Where = converted
 		if err := convertModelSelects(schema, &query.spec); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	if err := applyShardConnection(ctx, db, schema, &query.spec, query.shard, query.allShards); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := applyConnectionExtensions(ctx, db, &query.spec); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	query.spec.Where = AppendScopedConditions(query.spec.Where, conditions...)
+	query.spec.SystemWhere = AppendScopedConditions(query.spec.SystemWhere, conditions...)
 	applySoftDeleteScope(schema, &query.spec, query.softDeleteMode)
 	if err := applyQueryExtensions(ctx, db, &query.spec); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	query.spec.finalized = true
+	return query, nil
+}
+
+func schemaModelStructType(db *DB, schema *ModelSchema) reflect.Type {
+	if schema == nil {
+		return nil
+	}
+	typ := schema.Type
+	if typ == nil && db != nil && db.runtime != nil {
+		typ, _ = db.runtime.Registry.TypeForSchema(schema)
+	}
+	if typ != nil && typ.Kind() == reflect.Struct {
+		return typ
+	}
+	return nil
+}
+
+func relationModelsWithConditions(ctx context.Context, db *DB, schema *ModelSchema, keyField FieldSchema, conditions []Condition, callback func(*RelationQuery)) ([]loadedTargetModel, []WithSpec, error) {
+	query, err := prepareRelationQuery(ctx, db, schema, conditions, callback)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !query.allShards && structRowsDirectAvailable(db, query.spec) {
+		if targetType := schemaModelStructType(db, schema); targetType != nil {
+			items, err := queryRelationModelsDirect(ctx, db, query.spec, schema, targetType, keyField)
+			return items, query.spec.With, err
+		}
+	}
 	var rows []Map
-	var err error
+	if query.allShards {
+		rows, err = queryModelAllShardRows(ctx, db, query.spec)
+	} else {
+		rows, err = queryRows(ctx, db, query.spec)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	items := make([]loadedTargetModel, 0, len(rows))
+	for _, row := range rows {
+		key := comparableKey(row[keyField.Column])
+		if key == nil {
+			continue
+		}
+		target, err := newMappedModel(db, schema, row)
+		if err != nil {
+			return nil, nil, err
+		}
+		items = append(items, loadedTargetModel{key: key, model: target})
+	}
+	return items, query.spec.With, nil
+}
+
+func queryRelationModelsDirect(ctx context.Context, db *DB, spec QuerySpec, schema *ModelSchema, targetType reflect.Type, keyField FieldSchema) ([]loadedTargetModel, error) {
+	rows, err := openModelRowsPrepared(ctx, db, spec)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	loc := rows.db.runtime.Config.location()
+	plan, buf, err := modelScanPlan(rows, schema, targetType, loc)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseModelScanBuffer(buf)
+
+	if !slices.Contains(plan.columnNames, keyField.Column) {
+		for rows.Next() {
+		}
+		if err := rows.Err(); err != nil {
+			return nil, &Error{Op: "query", Kind: err, Cause: err}
+		}
+		return nil, nil
+	}
+
+	keyOffset, keyDirect := directStructFieldOffset(targetType, keyField.Index)
+	keyType := fieldTypeByIndex(schema, keyField.Index)
+	sliceType := reflect.SliceOf(targetType)
+	chunkCap := 16
+	if spec.Limit != nil && *spec.Limit > 0 && *spec.Limit < chunkCap {
+		chunkCap = *spec.Limit
+	}
+	var chunk reflect.Value
+	chunkIdx := 0
+	results := make([]loadedTargetModel, 0, resultCapacity(spec.Limit))
+	for rows.Next() {
+		if !chunk.IsValid() || chunkIdx >= chunk.Len() {
+			chunk = reflect.MakeSlice(sliceType, chunkCap, chunkCap)
+			chunkIdx = 0
+			if chunkCap < 256 {
+				chunkCap *= 2
+			}
+		}
+		elem := chunk.Index(chunkIdx)
+		chunkIdx++
+		addr := elem.Addr()
+		basePtr := addr.UnsafePointer()
+		if err := scanDirectStructRow(rows, basePtr, elem, plan, buf, loc); err != nil {
+			return nil, err
+		}
+		key := extractComparableFieldKey(basePtr, elem, keyField.Index, keyType, keyOffset, keyDirect)
+		if key == nil {
+			continue
+		}
+		results = append(results, loadedTargetModel{key: key, model: addr.Interface()})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, &Error{Op: "query", Kind: err, Cause: err}
+	}
+	return results, nil
+}
+
+func extractComparableFieldKey(basePtr unsafe.Pointer, structVal reflect.Value, index []int, fieldType reflect.Type, offset uintptr, direct bool) any {
+	if direct && basePtr != nil && fieldType != nil {
+		ptr := unsafe.Add(basePtr, offset)
+		switch fieldType {
+		case nullUint64Type:
+			v := *(*Null[uint64])(ptr)
+			if !v.Valid {
+				return nil
+			}
+			return v.Value
+		case nullUintType:
+			v := *(*Null[uint])(ptr)
+			if !v.Valid {
+				return nil
+			}
+			return uint64(v.Value)
+		case nullInt64Type:
+			v := *(*Null[int64])(ptr)
+			if !v.Valid {
+				return nil
+			}
+			if v.Value >= 0 {
+				return uint64(v.Value)
+			}
+			return v.Value
+		case nullIntType:
+			v := *(*Null[int])(ptr)
+			if !v.Valid {
+				return nil
+			}
+			if v.Value >= 0 {
+				return uint64(v.Value)
+			}
+			return int64(v.Value)
+		case nullStringType:
+			v := *(*Null[string])(ptr)
+			if !v.Valid {
+				return nil
+			}
+			return v.Value
+		}
+		switch fieldType.Kind() {
+		case reflect.Uint64:
+			return *(*uint64)(ptr)
+		case reflect.Uint:
+			return uint64(*(*uint)(ptr))
+		case reflect.Uint32:
+			return uint64(*(*uint32)(ptr))
+		case reflect.Uint16:
+			return uint64(*(*uint16)(ptr))
+		case reflect.Uint8:
+			return uint64(*(*uint8)(ptr))
+		case reflect.Int64:
+			v := *(*int64)(ptr)
+			if v >= 0 {
+				return uint64(v)
+			}
+			return v
+		case reflect.Int:
+			v := *(*int)(ptr)
+			if v >= 0 {
+				return uint64(v)
+			}
+			return int64(v)
+		case reflect.Int32:
+			v := *(*int32)(ptr)
+			if v >= 0 {
+				return uint64(v)
+			}
+			return int64(v)
+		case reflect.Int16:
+			v := *(*int16)(ptr)
+			if v >= 0 {
+				return uint64(v)
+			}
+			return int64(v)
+		case reflect.Int8:
+			v := *(*int8)(ptr)
+			if v >= 0 {
+				return uint64(v)
+			}
+			return int64(v)
+		case reflect.String:
+			return *(*string)(ptr)
+		}
+	}
+	fv, ok := fieldByIndexReadSafe(structVal, index)
+	if !ok {
+		return nil
+	}
+	return comparableKey(fv.Interface())
+}
+
+func extractModelComparableKey(model any, expectedType reflect.Type, fieldType reflect.Type, offset uintptr, direct bool, fieldName string, index []int) (any, error) {
+	if direct && expectedType != nil && fieldType != nil {
+		rv := reflect.ValueOf(model)
+		if rv.IsValid() && rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Type().Elem() == expectedType {
+			return extractComparableFieldKey(rv.UnsafePointer(), reflect.Value{}, index, fieldType, offset, true), nil
+		}
+	}
+	value, err := modelFieldValueByIndex(model, fieldName, index)
+	if err != nil {
+		return nil, err
+	}
+	return comparableKey(value), nil
+}
+
+func relationRowsWithConditions(ctx context.Context, db *DB, schema *ModelSchema, conditions []Condition, callback func(*RelationQuery)) ([]Map, []WithSpec, error) {
+	query, err := prepareRelationQuery(ctx, db, schema, conditions, callback)
+	if err != nil {
+		return nil, nil, err
+	}
+	var rows []Map
 	if query.allShards {
 		rows, err = queryModelAllShardRows(ctx, db, query.spec)
 	} else {
@@ -606,7 +857,7 @@ func loadManyToMany(ctx context.Context, db *DB, sourceSchema *ModelSchema, mode
 		throughSpec.ModelName = throughModel.Name
 	}
 	if relation.Kind == RelationDynamicManyToMany {
-		throughSpec.Where = append(throughSpec.Where, Condition{
+		throughSpec.SystemWhere = AppendScopedConditions(throughSpec.SystemWhere, Condition{
 			Field: Snake(relation.SourceTypeField),
 			Op:    "=",
 			Value: relation.SourceTypeValue,
@@ -652,36 +903,36 @@ func loadManyToMany(ctx context.Context, db *DB, sourceSchema *ModelSchema, mode
 		targetPrimary = targetSchema.Primary[0]
 	}
 	targetField := targetSchema.FieldByGo[targetPrimary]
-	rows, nestedWith, err := relationRows(ctx, db, targetSchema, targetField.Column, targetKeys, callback)
+	items, nestedWith, err := relationModels(ctx, db, targetSchema, targetField, targetKeys, callback)
 	if err != nil {
 		return err
 	}
-	targetByKey := map[any]any{}
-	targets := []any{}
-	for _, row := range rows {
-		key := comparableKey(row[targetField.Column])
-		if key == nil {
-			continue
+	targetByKey := make(map[any]any, len(items))
+	var targets []any
+	if len(nestedWith) > 0 {
+		targets = make([]any, 0, len(items))
+	}
+	for _, item := range items {
+		targetByKey[item.key] = item.model
+		if len(nestedWith) > 0 {
+			targets = append(targets, item.model)
 		}
-		target, err := newMappedModel(db, targetSchema, row)
-		if err != nil {
-			return err
-		}
-		targetByKey[key] = target
-		targets = append(targets, target)
 	}
 	if len(nestedWith) > 0 {
 		if err := loadAnyModelRelations(ctx, db, targetSchema, targets, nestedWith); err != nil {
 			return err
 		}
 	}
+	sourceOffset, sourceDirect := directStructFieldOffset(sourceSchema.Type, sourceFieldIndex)
+	sourceFieldType := fieldTypeByIndex(sourceSchema, sourceFieldIndex)
 	for _, model := range models {
-		sourceValue, err := modelFieldValueByIndex(model, sourceFieldName, sourceFieldIndex)
+		sourceKey, err := extractModelComparableKey(model, sourceSchema.Type, sourceFieldType, sourceOffset, sourceDirect, sourceFieldName, sourceFieldIndex)
 		if err != nil {
 			return err
 		}
-		items := []any{}
-		for _, targetKey := range sourceToTarget[comparableKey(sourceValue)] {
+		targetKeysForSource := sourceToTarget[sourceKey]
+		items := make([]any, 0, len(targetKeysForSource))
+		for _, targetKey := range targetKeysForSource {
 			if target, ok := targetByKey[targetKey]; ok {
 				items = append(items, target)
 			}

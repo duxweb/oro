@@ -68,7 +68,7 @@ func compileFakeSelect(stmt SelectAST) CompiledSQL {
 		fields = strings.Join(parts, ", ")
 	}
 	sql := "select " + fields + " from " + stmt.Table
-	where, args := compileFakeWhere(stmt.Where)
+	where, args := compileFakeScopedWhere(stmt.Where, stmt.SystemWhere)
 	if where != "" {
 		sql += " where " + where
 	}
@@ -80,13 +80,13 @@ func compileFakeSelect(stmt SelectAST) CompiledSQL {
 
 func compileFakeUpdate(stmt UpdateAST) CompiledSQL {
 	sets := make([]string, 0, len(stmt.Values))
-	args := make([]any, 0, len(stmt.Values)+len(stmt.Where))
+	args := make([]any, 0, len(stmt.Values)+len(stmt.Where)+len(stmt.SystemWhere))
 	for key, value := range stmt.Values {
 		sets = append(sets, key+" = ?")
 		args = append(args, value)
 	}
 	sql := "update " + stmt.Table + " set " + strings.Join(sets, ", ")
-	where, whereArgs := compileFakeWhere(stmt.Where)
+	where, whereArgs := compileFakeScopedWhere(stmt.Where, stmt.SystemWhere)
 	if where != "" {
 		sql += " where " + where
 		args = append(args, whereArgs...)
@@ -96,11 +96,24 @@ func compileFakeUpdate(stmt UpdateAST) CompiledSQL {
 
 func compileFakeDelete(stmt DeleteAST) CompiledSQL {
 	sql := "delete from " + stmt.Table
-	where, args := compileFakeWhere(stmt.Where)
+	where, args := compileFakeScopedWhere(stmt.Where, stmt.SystemWhere)
 	if where != "" {
 		sql += " where " + where
 	}
 	return CompiledSQL{SQL: sql, Args: args}
+}
+
+func compileFakeScopedWhere(userWhere []Condition, systemWhere []Condition) (string, []any) {
+	uSQL, uArgs := compileFakeWhere(userWhere)
+	sSQL, sArgs := compileFakeWhere(systemWhere)
+	switch {
+	case uSQL != "" && sSQL != "":
+		return "(" + uSQL + ") and (" + sSQL + ")", append(uArgs, sArgs...)
+	case uSQL != "":
+		return uSQL, uArgs
+	default:
+		return sSQL, sArgs
+	}
 }
 
 func compileFakeWhere(conditions []Condition) (string, []any) {
