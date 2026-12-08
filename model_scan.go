@@ -3,14 +3,408 @@ package oro
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unsafe"
 
 	"github.com/duxweb/oro/internal/fifocache"
 )
+
+type scanFieldKind uint8
+
+const (
+	scanKindDiscard scanFieldKind = iota
+	scanKindFallback
+	scanKindScanner
+	scanKindString
+	scanKindInt
+	scanKindInt8
+	scanKindInt16
+	scanKindInt32
+	scanKindInt64
+	scanKindUint
+	scanKindUint8
+	scanKindUint16
+	scanKindUint32
+	scanKindUint64
+	scanKindFloat32
+	scanKindFloat64
+	scanKindBool
+	scanKindTime
+	scanKindBytes
+	scanKindNullString
+	scanKindNullInt
+	scanKindNullInt64
+	scanKindNullUint
+	scanKindNullUint64
+	scanKindNullFloat64
+	scanKindNullBool
+	scanKindNullTime
+)
+
+var (
+	sqlScannerType  = reflect.TypeFor[sql.Scanner]()
+	byteSliceType   = reflect.TypeFor[[]byte]()
+	nullStringType  = reflect.TypeFor[Null[string]]()
+	nullIntType     = reflect.TypeFor[Null[int]]()
+	nullInt64Type   = reflect.TypeFor[Null[int64]]()
+	nullUintType    = reflect.TypeFor[Null[uint]]()
+	nullUint64Type  = reflect.TypeFor[Null[uint64]]()
+	nullFloat64Type = reflect.TypeFor[Null[float64]]()
+	nullBoolType    = reflect.TypeFor[Null[bool]]()
+	nullTimeType    = reflect.TypeFor[Null[time.Time]]()
+	discardSlot     = discardScanner{}
+)
+
+type discardScanner struct{}
+
+func (discardScanner) Scan(any) error { return nil }
+
+type fastScanSlot struct {
+	ptr    unsafe.Pointer
+	kind   scanFieldKind
+	dbType string
+	loc    *time.Location
+}
+
+func (s *fastScanSlot) Scan(src any) error {
+	if src == nil {
+		switch s.kind {
+		case scanKindBytes:
+			*(*[]byte)(s.ptr) = nil
+		case scanKindNullString:
+			*(*Null[string])(s.ptr) = Null[string]{}
+		case scanKindNullInt:
+			*(*Null[int])(s.ptr) = Null[int]{}
+		case scanKindNullInt64:
+			*(*Null[int64])(s.ptr) = Null[int64]{}
+		case scanKindNullUint:
+			*(*Null[uint])(s.ptr) = Null[uint]{}
+		case scanKindNullUint64:
+			*(*Null[uint64])(s.ptr) = Null[uint64]{}
+		case scanKindNullFloat64:
+			*(*Null[float64])(s.ptr) = Null[float64]{}
+		case scanKindNullBool:
+			*(*Null[bool])(s.ptr) = Null[bool]{}
+		case scanKindNullTime:
+			*(*Null[time.Time])(s.ptr) = Null[time.Time]{}
+		}
+		return nil
+	}
+
+	switch s.kind {
+	case scanKindString:
+		v, err := scanAsString(src)
+		if err != nil {
+			return err
+		}
+		*(*string)(s.ptr) = v
+		return nil
+	case scanKindInt:
+		v, err := scanAsInt64(src)
+		if err != nil {
+			return err
+		}
+		if v < math.MinInt || v > math.MaxInt {
+			return fmt.Errorf("int overflow: %d", v)
+		}
+		*(*int)(s.ptr) = int(v)
+		return nil
+	case scanKindInt8:
+		v, err := scanAsInt64(src)
+		if err != nil {
+			return err
+		}
+		if v < math.MinInt8 || v > math.MaxInt8 {
+			return fmt.Errorf("int8 overflow: %d", v)
+		}
+		*(*int8)(s.ptr) = int8(v)
+		return nil
+	case scanKindInt16:
+		v, err := scanAsInt64(src)
+		if err != nil {
+			return err
+		}
+		if v < math.MinInt16 || v > math.MaxInt16 {
+			return fmt.Errorf("int16 overflow: %d", v)
+		}
+		*(*int16)(s.ptr) = int16(v)
+		return nil
+	case scanKindInt32:
+		v, err := scanAsInt64(src)
+		if err != nil {
+			return err
+		}
+		if v < math.MinInt32 || v > math.MaxInt32 {
+			return fmt.Errorf("int32 overflow: %d", v)
+		}
+		*(*int32)(s.ptr) = int32(v)
+		return nil
+	case scanKindInt64:
+		v, err := scanAsInt64(src)
+		if err != nil {
+			return err
+		}
+		*(*int64)(s.ptr) = v
+		return nil
+	case scanKindUint:
+		v, err := scanAsUint64(src)
+		if err != nil {
+			return err
+		}
+		if v > math.MaxUint {
+			return fmt.Errorf("uint overflow: %d", v)
+		}
+		*(*uint)(s.ptr) = uint(v)
+		return nil
+	case scanKindUint8:
+		v, err := scanAsUint64(src)
+		if err != nil {
+			return err
+		}
+		if v > math.MaxUint8 {
+			return fmt.Errorf("uint8 overflow: %d", v)
+		}
+		*(*uint8)(s.ptr) = uint8(v)
+		return nil
+	case scanKindUint16:
+		v, err := scanAsUint64(src)
+		if err != nil {
+			return err
+		}
+		if v > math.MaxUint16 {
+			return fmt.Errorf("uint16 overflow: %d", v)
+		}
+		*(*uint16)(s.ptr) = uint16(v)
+		return nil
+	case scanKindUint32:
+		v, err := scanAsUint64(src)
+		if err != nil {
+			return err
+		}
+		if v > math.MaxUint32 {
+			return fmt.Errorf("uint32 overflow: %d", v)
+		}
+		*(*uint32)(s.ptr) = uint32(v)
+		return nil
+	case scanKindUint64:
+		v, err := scanAsUint64(src)
+		if err != nil {
+			return err
+		}
+		*(*uint64)(s.ptr) = v
+		return nil
+	case scanKindFloat32:
+		v, err := scanAsFloat64(src)
+		if err != nil {
+			return err
+		}
+		if math.Abs(v) > math.MaxFloat32 && !math.IsInf(v, 0) && !math.IsNaN(v) {
+			return fmt.Errorf("float32 overflow: %g", v)
+		}
+		*(*float32)(s.ptr) = float32(v)
+		return nil
+	case scanKindFloat64:
+		v, err := scanAsFloat64(src)
+		if err != nil {
+			return err
+		}
+		*(*float64)(s.ptr) = v
+		return nil
+	case scanKindBool:
+		v, err := scanAsBool(src)
+		if err != nil {
+			return err
+		}
+		*(*bool)(s.ptr) = v
+		return nil
+	case scanKindTime:
+		v, err := scanAsTime(src, s.loc)
+		if err != nil {
+			return err
+		}
+		*(*time.Time)(s.ptr) = v
+		return nil
+	case scanKindBytes:
+		v, err := scanAsBytes(src)
+		if err != nil {
+			return err
+		}
+		*(*[]byte)(s.ptr) = v
+		return nil
+	case scanKindNullString:
+		v, err := scanAsString(src)
+		if err != nil {
+			return err
+		}
+		*(*Null[string])(s.ptr) = Null[string]{Value: v, Valid: true}
+		return nil
+	case scanKindNullInt:
+		v, err := scanAsInt64(src)
+		if err != nil {
+			return err
+		}
+		if v < math.MinInt || v > math.MaxInt {
+			return fmt.Errorf("int overflow: %d", v)
+		}
+		*(*Null[int])(s.ptr) = Null[int]{Value: int(v), Valid: true}
+		return nil
+	case scanKindNullInt64:
+		v, err := scanAsInt64(src)
+		if err != nil {
+			return err
+		}
+		*(*Null[int64])(s.ptr) = Null[int64]{Value: v, Valid: true}
+		return nil
+	case scanKindNullUint:
+		v, err := scanAsUint64(src)
+		if err != nil {
+			return err
+		}
+		if v > math.MaxUint {
+			return fmt.Errorf("uint overflow: %d", v)
+		}
+		*(*Null[uint])(s.ptr) = Null[uint]{Value: uint(v), Valid: true}
+		return nil
+	case scanKindNullUint64:
+		v, err := scanAsUint64(src)
+		if err != nil {
+			return err
+		}
+		*(*Null[uint64])(s.ptr) = Null[uint64]{Value: v, Valid: true}
+		return nil
+	case scanKindNullFloat64:
+		v, err := scanAsFloat64(src)
+		if err != nil {
+			return err
+		}
+		*(*Null[float64])(s.ptr) = Null[float64]{Value: v, Valid: true}
+		return nil
+	case scanKindNullBool:
+		v, err := scanAsBool(src)
+		if err != nil {
+			return err
+		}
+		*(*Null[bool])(s.ptr) = Null[bool]{Value: v, Valid: true}
+		return nil
+	case scanKindNullTime:
+		v, err := scanAsTime(src, s.loc)
+		if err != nil {
+			return err
+		}
+		*(*Null[time.Time])(s.ptr) = Null[time.Time]{Value: v, Valid: true}
+		return nil
+	default:
+		return fmt.Errorf("unsupported scan kind %d", s.kind)
+	}
+}
+
+func scanAsString(src any) (string, error) {
+	switch v := src.(type) {
+	case string:
+		return v, nil
+	case []byte:
+		return string(v), nil
+	default:
+		return toString(src)
+	}
+}
+
+func scanAsInt64(src any) (int64, error) {
+	switch v := src.(type) {
+	case int64:
+		return v, nil
+	case int:
+		return int64(v), nil
+	case uint64:
+		if v > math.MaxInt64 {
+			return 0, fmt.Errorf("int64 overflow: %d", v)
+		}
+		return int64(v), nil
+	default:
+		return toInt64(src)
+	}
+}
+
+func scanAsUint64(src any) (uint64, error) {
+	switch v := src.(type) {
+	case int64:
+		if v < 0 {
+			return 0, fmt.Errorf("cannot convert negative int64 %d to uint", v)
+		}
+		return uint64(v), nil
+	case uint64:
+		return v, nil
+	case int:
+		if v < 0 {
+			return 0, fmt.Errorf("cannot convert negative int %d to uint", v)
+		}
+		return uint64(v), nil
+	default:
+		return toUint64(src)
+	}
+}
+
+func scanAsFloat64(src any) (float64, error) {
+	switch v := src.(type) {
+	case float64:
+		return v, nil
+	case float32:
+		return float64(v), nil
+	case int64:
+		return float64(v), nil
+	default:
+		return toFloat64(src)
+	}
+}
+
+func scanAsBool(src any) (bool, error) {
+	switch v := src.(type) {
+	case bool:
+		return v, nil
+	case int64:
+		return v != 0, nil
+	case uint64:
+		return v != 0, nil
+	default:
+		return toBool(src)
+	}
+}
+
+func scanAsTime(src any, loc *time.Location) (time.Time, error) {
+	switch v := src.(type) {
+	case time.Time:
+		return timeInLocation(v, loc), nil
+	case string:
+		if parsed, ok := parseTimeString(v); ok {
+			return timeInLocation(parsed, loc), nil
+		}
+		return time.Time{}, fmt.Errorf("cannot parse time %q", v)
+	case []byte:
+		if parsed, ok := parseTimeString(string(v)); ok {
+			return timeInLocation(parsed, loc), nil
+		}
+		return time.Time{}, fmt.Errorf("cannot parse time %q", string(v))
+	default:
+		return time.Time{}, fmt.Errorf("cannot convert %T to time.Time", src)
+	}
+}
+
+func scanAsBytes(src any) ([]byte, error) {
+	switch v := src.(type) {
+	case []byte:
+		return append([]byte(nil), v...), nil
+	case string:
+		return []byte(v), nil
+	default:
+		return toBytes(src)
+	}
+}
 
 type modelColumnMapper struct {
 	fieldIndex []int
@@ -18,6 +412,8 @@ type modelColumnMapper struct {
 	dbType     string
 	fieldType  reflect.Type
 	fieldKind  reflect.Kind
+	directKind scanFieldKind
+	offset     uintptr
 }
 
 type modelScanCacheKey struct {
@@ -31,6 +427,8 @@ type cachedModelScanPlan struct {
 	mappers     []modelColumnMapper
 	columnNames []string
 	columns     int
+	hasFallback bool
+	hasScanner  bool
 }
 
 type modelScanCache struct {
@@ -61,6 +459,7 @@ func (cache *modelScanCache) set(key modelScanCacheKey, plan cachedModelScanPlan
 type modelScanBuffer struct {
 	values []any
 	dests  []any
+	slots  []fastScanSlot
 }
 
 var modelScanBufferPool = sync.Pool{
@@ -69,20 +468,35 @@ var modelScanBufferPool = sync.Pool{
 	},
 }
 
-func acquireModelScanBuffer(size int) *modelScanBuffer {
+func acquireModelScanBuffer(mappers []modelColumnMapper, loc *time.Location) *modelScanBuffer {
+	size := len(mappers)
 	buf := modelScanBufferPool.Get().(*modelScanBuffer)
-	if cap(buf.values) < size {
+	if cap(buf.dests) < size {
 		buf.values = make([]any, size)
 		buf.dests = make([]any, size)
-		for i := range buf.values {
-			buf.dests[i] = &buf.values[i]
-		}
-		return buf
+		buf.slots = make([]fastScanSlot, size)
+	} else {
+		buf.values = buf.values[:size]
+		buf.dests = buf.dests[:size]
+		buf.slots = buf.slots[:size]
 	}
-	buf.values = buf.values[:size]
-	buf.dests = buf.dests[:size]
-	for i := range buf.values {
-		buf.dests[i] = &buf.values[i]
+	for i := range mappers {
+		m := &mappers[i]
+		switch m.directKind {
+		case scanKindDiscard:
+			buf.dests[i] = discardSlot
+		case scanKindFallback:
+			buf.dests[i] = &buf.values[i]
+		case scanKindScanner:
+			buf.dests[i] = nil
+		default:
+			slot := &buf.slots[i]
+			slot.ptr = nil
+			slot.kind = m.directKind
+			slot.dbType = m.dbType
+			slot.loc = loc
+			buf.dests[i] = slot
+		}
 	}
 	return buf
 }
@@ -92,6 +506,8 @@ func releaseModelScanBuffer(buf *modelScanBuffer) {
 		return
 	}
 	clear(buf.values)
+	clear(buf.dests)
+	clear(buf.slots)
 	modelScanBufferPool.Put(buf)
 }
 
@@ -129,7 +545,8 @@ func queryStructRowsDirect[T any](ctx context.Context, db *DB, spec QuerySpec, s
 	if err != nil {
 		return nil, err
 	}
-	mappers, buf, err := modelScanPlan(rows, schema, destType)
+	loc := rows.db.runtime.Config.location()
+	plan, buf, err := modelScanPlan(rows, schema, destType, loc)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +555,7 @@ func queryStructRowsDirect[T any](ctx context.Context, db *DB, spec QuerySpec, s
 	models := make([]*T, 0, resultCapacity(spec.Limit))
 	for rows.Next() {
 		model := new(T)
-		if err := scanStructRow(rows, model, schema, mappers, buf.values, buf.dests); err != nil {
+		if err := scanTypedStructRow(rows, model, plan, buf, loc); err != nil {
 			return nil, err
 		}
 		models = append(models, model)
@@ -174,7 +591,8 @@ func createModelsDirect[T any](ctx context.Context, db *DB, conn *Connection, sp
 	if err != nil {
 		return err
 	}
-	mappers, buf, err := modelScanPlan(rows, schema, destType)
+	loc := rows.db.runtime.Config.location()
+	plan, buf, err := modelScanPlan(rows, schema, destType, loc)
 	if err != nil {
 		return err
 	}
@@ -184,7 +602,7 @@ func createModelsDirect[T any](ctx context.Context, db *DB, conn *Connection, sp
 		if index >= len(models) {
 			return &Error{Op: "create", Kind: ErrScan, Model: spec.ModelName, Table: spec.Table}
 		}
-		if err := scanStructRow(rows, models[index], schema, mappers, buf.values, buf.dests); err != nil {
+		if err := scanTypedStructRow(rows, models[index], plan, buf, loc); err != nil {
 			return err
 		}
 		index++
@@ -209,7 +627,8 @@ func queryRawStructRowsDirect[T any](ctx context.Context, db *DB, raw RawSpec, t
 	if err != nil {
 		return nil, err
 	}
-	mappers, buf, err := modelScanPlan(rows, schema, destType)
+	loc := rows.db.runtime.Config.location()
+	plan, buf, err := modelScanPlan(rows, schema, destType, loc)
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +637,7 @@ func queryRawStructRowsDirect[T any](ctx context.Context, db *DB, raw RawSpec, t
 	models := make([]*T, 0)
 	for rows.Next() {
 		model := new(T)
-		if err := scanStructRow(rows, model, schema, mappers, buf.values, buf.dests); err != nil {
+		if err := scanTypedStructRow(rows, model, plan, buf, loc); err != nil {
 			return nil, err
 		}
 		models = append(models, model)
@@ -347,43 +766,141 @@ func (rows *modelRows) Next() bool {
 	return ok
 }
 
-func modelScanPlan(rows *modelRows, schema *ModelSchema, destType reflect.Type) ([]modelColumnMapper, *modelScanBuffer, error) {
+func modelScanPlan(rows *modelRows, schema *ModelSchema, destType reflect.Type, loc *time.Location) (cachedModelScanPlan, *modelScanBuffer, error) {
 	columns, err := rows.Columns()
 	if err != nil {
-		return nil, nil, &Error{Op: "scan", Kind: ErrScan, Cause: err}
+		return cachedModelScanPlan{}, nil, &Error{Op: "scan", Kind: ErrScan, Cause: err}
 	}
 	if key, ok := modelScanPlanKey(schema, destType, rows.compiled.SQL, columns); ok {
 		if plan, ok := rows.db.runtime.ScanCache.get(key); ok && slices.Equal(plan.columnNames, columns) {
-			return plan.mappers, acquireModelScanBuffer(plan.columns), nil
+			return plan, acquireModelScanBuffer(plan.mappers, loc), nil
 		}
-		mappers, buf, err := buildModelScanPlan(rows, schema, destType, columns)
+		plan, buf, err := buildModelScanPlan(rows, schema, destType, columns, loc)
 		if err != nil {
-			return nil, nil, err
+			return cachedModelScanPlan{}, nil, err
 		}
-		rows.db.runtime.ScanCache.set(key, cachedModelScanPlan{
-			mappers:     mappers,
-			columnNames: append([]string(nil), columns...),
-			columns:     len(columns),
-		})
-		return mappers, buf, nil
+		rows.db.runtime.ScanCache.set(key, plan)
+		return plan, buf, nil
 	}
-	return buildModelScanPlan(rows, schema, destType, columns)
+	return buildModelScanPlan(rows, schema, destType, columns, loc)
 }
 
-func buildModelScanPlan(rows *modelRows, schema *ModelSchema, destType reflect.Type, columns []string) ([]modelColumnMapper, *modelScanBuffer, error) {
+func buildModelScanPlan(rows *modelRows, schema *ModelSchema, destType reflect.Type, columns []string, loc *time.Location) (cachedModelScanPlan, *modelScanBuffer, error) {
 	columnTypes, _ := rows.ColumnTypes()
 	mappers := make([]modelColumnMapper, len(columns))
 	dtoFields := map[string]reflect.StructField(nil)
 	if schema == nil {
 		dtoFields = structFieldsByColumn(destType)
 	}
+	hasFallback := false
+	hasScanner := false
 	for index, column := range columns {
 		applyColumnMapper(&mappers[index], schema, dtoFields, column)
 		if index < len(columnTypes) && columnTypes[index] != nil {
 			mappers[index].dbType = strings.ToLower(columnTypes[index].DatabaseTypeName())
 		}
+		classifyScanMapper(&mappers[index], destType)
+		switch mappers[index].directKind {
+		case scanKindFallback:
+			hasFallback = true
+		case scanKindScanner:
+			hasScanner = true
+		}
 	}
-	return mappers, acquireModelScanBuffer(len(columns)), nil
+	plan := cachedModelScanPlan{
+		mappers:     mappers,
+		columnNames: append([]string(nil), columns...),
+		columns:     len(columns),
+		hasFallback: hasFallback,
+		hasScanner:  hasScanner,
+	}
+	return plan, acquireModelScanBuffer(mappers, loc), nil
+}
+
+func classifyScanMapper(mapper *modelColumnMapper, destType reflect.Type) {
+	if len(mapper.fieldIndex) == 0 || mapper.fieldType == nil {
+		mapper.directKind = scanKindDiscard
+		return
+	}
+	offset, ok := directStructFieldOffset(destType, mapper.fieldIndex)
+	if !ok {
+		mapper.directKind = scanKindFallback
+		return
+	}
+	mapper.offset = offset
+	ft := mapper.fieldType
+	switch ft {
+	case timeType:
+		mapper.directKind = scanKindTime
+		return
+	case byteSliceType:
+		mapper.directKind = scanKindBytes
+		return
+	case nullStringType:
+		mapper.directKind = scanKindNullString
+		return
+	case nullIntType:
+		mapper.directKind = scanKindNullInt
+		return
+	case nullInt64Type:
+		mapper.directKind = scanKindNullInt64
+		return
+	case nullUintType:
+		mapper.directKind = scanKindNullUint
+		return
+	case nullUint64Type:
+		mapper.directKind = scanKindNullUint64
+		return
+	case nullFloat64Type:
+		mapper.directKind = scanKindNullFloat64
+		return
+	case nullBoolType:
+		mapper.directKind = scanKindNullBool
+		return
+	case nullTimeType:
+		mapper.directKind = scanKindNullTime
+		return
+	}
+	if isNullStruct(ft) {
+		mapper.directKind = scanKindFallback
+		return
+	}
+	if reflect.PointerTo(ft).Implements(sqlScannerType) {
+		mapper.directKind = scanKindScanner
+		return
+	}
+	switch ft.Kind() {
+	case reflect.String:
+		mapper.directKind = scanKindString
+	case reflect.Int:
+		mapper.directKind = scanKindInt
+	case reflect.Int8:
+		mapper.directKind = scanKindInt8
+	case reflect.Int16:
+		mapper.directKind = scanKindInt16
+	case reflect.Int32:
+		mapper.directKind = scanKindInt32
+	case reflect.Int64:
+		mapper.directKind = scanKindInt64
+	case reflect.Uint:
+		mapper.directKind = scanKindUint
+	case reflect.Uint8:
+		mapper.directKind = scanKindUint8
+	case reflect.Uint16:
+		mapper.directKind = scanKindUint16
+	case reflect.Uint32:
+		mapper.directKind = scanKindUint32
+	case reflect.Uint64:
+		mapper.directKind = scanKindUint64
+	case reflect.Float32:
+		mapper.directKind = scanKindFloat32
+	case reflect.Float64:
+		mapper.directKind = scanKindFloat64
+	case reflect.Bool:
+		mapper.directKind = scanKindBool
+	default:
+		mapper.directKind = scanKindFallback
+	}
 }
 
 func applyColumnMapper(mapper *modelColumnMapper, schema *ModelSchema, dtoFields map[string]reflect.StructField, column string) {
@@ -439,6 +956,42 @@ func modelScanPlanKey(schema *ModelSchema, destType reflect.Type, sql string, co
 	}, true
 }
 
+func scanTypedStructRow[T any](rows *modelRows, model *T, plan cachedModelScanPlan, buf *modelScanBuffer, loc *time.Location) error {
+	if model == nil {
+		return &Error{Op: "map", Kind: ErrInvalidArgument}
+	}
+	basePtr := unsafe.Pointer(model)
+	mappers := plan.mappers
+	for i := range mappers {
+		m := &mappers[i]
+		if m.directKind > scanKindScanner {
+			buf.slots[i].ptr = unsafe.Add(basePtr, m.offset)
+		} else if m.directKind == scanKindScanner {
+			buf.dests[i] = reflect.NewAt(m.fieldType, unsafe.Add(basePtr, m.offset)).Interface()
+		}
+	}
+	if err := rows.Scan(buf.dests...); err != nil {
+		return &Error{Op: "scan", Kind: ErrScan, Cause: err}
+	}
+	if !plan.hasFallback {
+		return nil
+	}
+	structValue := reflect.ValueOf(model).Elem()
+	for i, mapper := range mappers {
+		if mapper.directKind != scanKindFallback {
+			continue
+		}
+		fieldValue, ok := fieldByIndexSafe(structValue, mapper.fieldIndex)
+		if !ok || !fieldValue.IsValid() || !fieldValue.CanSet() {
+			continue
+		}
+		if err := assignScannedModelValue(fieldValue, buf.values[i], mapper, loc); err != nil {
+			return &Error{Op: "map", Kind: ErrScan, Field: mapper.fieldName, Cause: err}
+		}
+	}
+	return nil
+}
+
 func scanModelRow[T any](rows *modelRows, model *T, schema *ModelSchema, mappers []modelColumnMapper, values []any, dests []any) error {
 	return scanStructRow(rows, model, schema, mappers, values, dests)
 }
@@ -455,6 +1008,7 @@ func scanStructRow(rows *modelRows, dest any, schema *ModelSchema, mappers []mod
 	if structValue.Kind() != reflect.Struct {
 		return &Error{Op: "map", Kind: ErrInvalidArgument}
 	}
+	loc := rows.db.runtime.Config.location()
 	for index, mapper := range mappers {
 		if len(mapper.fieldIndex) == 0 {
 			continue
@@ -466,7 +1020,7 @@ func scanStructRow(rows *modelRows, dest any, schema *ModelSchema, mappers []mod
 		if !fieldValue.IsValid() || !fieldValue.CanSet() {
 			continue
 		}
-		if err := assignScannedModelValue(fieldValue, values[index], mapper, rows.db.runtime.Config.location()); err != nil {
+		if err := assignScannedModelValue(fieldValue, values[index], mapper, loc); err != nil {
 			return &Error{Op: "map", Kind: ErrScan, Field: mapper.fieldName, Cause: err}
 		}
 	}

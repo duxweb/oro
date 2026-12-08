@@ -233,6 +233,9 @@ func (syncer schemaSyncer) syncSchemaOnConnection(ctx context.Context, db *DB, s
 	}
 
 	changes := diffTableSpecWithSnapshot(current, target, snapshotTableSpec(snapshot))
+	if len(changes) == 0 && snapshot != nil {
+		return nil
+	}
 	for _, change := range changes {
 		sqlStatements, err := conn.Dialect.CompileSchema(change)
 		if err != nil {
@@ -303,8 +306,11 @@ func writeSchemaSnapshot(ctx context.Context, exec ExecContext, executor Executo
 	}
 
 	now := time.Now().UTC()
-	for _, column := range table.Columns {
-		if _, err := executor.Exec(ctx, exec, schemasnapshot.InsertSQL(dialect, snapshotTable, model, table, column, now)); err != nil {
+	const snapshotBatchColumns = 100
+	for start := 0; start < len(table.Columns); start += snapshotBatchColumns {
+		end := min(start+snapshotBatchColumns, len(table.Columns))
+		compiled := schemasnapshot.BatchInsertSQL(dialect, snapshotTable, model, table, table.Columns[start:end], now)
+		if _, err := executor.Exec(ctx, exec, compiled); err != nil {
 			return err
 		}
 	}

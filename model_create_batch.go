@@ -3,6 +3,7 @@ package oro
 import (
 	"context"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,8 @@ type modelBatchInsert struct {
 type modelBatchInsertPlan struct {
 	fields          []FieldSchema
 	columns         []string
+	overrideActive  []bool
+	overrideValues  []any
 	primaryColumn   string
 	primaryField    FieldSchema
 	explicitPrimary bool
@@ -38,6 +41,25 @@ func (query *ModelQuery[T]) createManyBatchFast(ctx context.Context, spec QueryS
 	plan, ok, err := prepareModelBatchInsert(schema, models, conn)
 	if err != nil || !ok {
 		return nil, ok, err
+	}
+	if hasWriteExtensions(query.db) {
+		probeSpec := WriteSpec{
+			QuerySpec: spec,
+			Operation: "create",
+			Values:    []Map{{}},
+			Primary:   primaryColumnsForSchema(schema),
+		}
+		if err := applyWriteExtensions(ctx, query.db, &probeSpec); err != nil {
+			return nil, true, err
+		}
+		if probeSpec.Table != spec.Table || probeSpec.Connection != spec.Connection || len(probeSpec.Where) != len(spec.Where) || len(probeSpec.Conflict.Columns) > 0 || probeSpec.Conflict.DoNothing || len(probeSpec.Values) != 1 {
+			return nil, false, nil
+		}
+		if len(probeSpec.Values[0]) > 0 {
+			if !applyModelBatchOverrides(&plan, probeSpec.Values[0]) {
+				return nil, false, nil
+			}
+		}
 	}
 	var ids any
 	rowsAffected := int64(0)
@@ -104,7 +126,7 @@ func canCreateModelsBatchFast(db *DB, spec QuerySpec, schema *ModelSchema, shard
 	if len(shard) > 0 || schema.ShardGroup != "" {
 		return false
 	}
-	if hasWriteExtensions(db) {
+	if !supportsFastBatchWriteExtensions(db) {
 		return false
 	}
 	conn, err := connectionForQuery(db, spec.Connection)
@@ -156,15 +178,90 @@ func prepareModelBatchInsert[T any](schema *ModelSchema, models []*T, conn *Conn
 	}, true, nil
 }
 
+func supportsFastBatchWriteExtensions(db *DB) bool {
+	if db == nil || db.runtime == nil {
+		return false
+	}
+	for _, extension := range db.runtime.Config.Extensions {
+		if _, ok := extension.(WriteExtension); !ok {
+			continue
+		}
+		if extension.Name() != "tenant" {
+			return false
+		}
+	}
+	return true
+}
+
+func applyModelBatchOverrides(plan *modelBatchInsertPlan, overrides Map) bool {
+	if plan == nil || len(overrides) == 0 {
+		return true
+	}
+	colIndex := make(map[string]int, len(plan.columns))
+	for i, col := range plan.columns {
+		colIndex[col] = i
+	}
+	plan.overrideActive = make([]bool, len(plan.columns))
+	plan.overrideValues = make([]any, len(plan.columns))
+
+	var extraCols []string
+	for col, val := range overrides {
+		if col == plan.primaryColumn && !plan.explicitPrimary {
+			return false
+		}
+		normalized, err := normalizeModelBatchOverrideValue(val)
+		if err != nil {
+			return false
+		}
+		if idx, ok := colIndex[col]; ok {
+			plan.overrideActive[idx] = true
+			plan.overrideValues[idx] = normalized
+		} else {
+			extraCols = append(extraCols, col)
+		}
+	}
+	if len(extraCols) > 0 {
+		slices.Sort(extraCols)
+		for _, col := range extraCols {
+			normalized, err := normalizeModelBatchOverrideValue(overrides[col])
+			if err != nil {
+				return false
+			}
+			plan.columns = append(plan.columns, col)
+			plan.fields = append(plan.fields, FieldSchema{Column: col})
+			plan.overrideActive = append(plan.overrideActive, true)
+			plan.overrideValues = append(plan.overrideValues, normalized)
+		}
+	}
+	return true
+}
+
+func normalizeModelBatchOverrideValue(val any) (any, error) {
+	if val == nil {
+		return nil, nil
+	}
+	switch val.(type) {
+	case string, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, bool, []byte, time.Time:
+		return val, nil
+	default:
+		return valueForModelBatchWrite(reflect.ValueOf(val))
+	}
+}
+
 func buildModelBatchInsert[T any](plan modelBatchInsertPlan, models []*T, loc ...*time.Location) (modelBatchInsert, error) {
 	args := make([]any, 0, len(plan.fields)*len(models))
 	now := timeInLocation(time.Now().UTC(), optionalLocation(loc))
+	hasOverrides := len(plan.overrideActive) > 0
 	for _, model := range models {
 		structValue, err := modelStructValue(model)
 		if err != nil {
 			return modelBatchInsert{}, err
 		}
-		for _, field := range plan.fields {
+		for i, field := range plan.fields {
+			if hasOverrides && plan.overrideActive[i] {
+				args = append(args, plan.overrideValues[i])
+				continue
+			}
 			fieldValue, ok := fieldByIndexReadSafe(structValue, field.Index)
 			if !ok {
 				return modelBatchInsert{}, &Error{Op: "create", Kind: ErrInvalidArgument, Field: field.Name}

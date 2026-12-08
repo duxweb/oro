@@ -215,28 +215,55 @@ func (noopSyncer) Sync(ctx context.Context, db *DB) error {
 }
 
 type Registry struct {
-	inner   *internalregistry.Registry[ModelSchema]
-	mu      sync.RWMutex
-	byTable map[string]*ModelSchema
+	inner        *internalregistry.Registry[ModelSchema]
+	mu           sync.RWMutex
+	byTable      map[string]*ModelSchema
+	byModelIdent map[string]*ModelSchema
 }
 
 func NewRegistry() *Registry {
 	return &Registry{
-		inner:   internalregistry.New[ModelSchema](),
-		byTable: map[string]*ModelSchema{},
+		inner:        internalregistry.New[ModelSchema](),
+		byTable:      map[string]*ModelSchema{},
+		byModelIdent: map[string]*ModelSchema{},
 	}
 }
 
 func (registry *Registry) Register(schema *ModelSchema, model any) {
 	registry.inner.Register(schema, model)
-	if schema != nil && schema.Table != "" {
+	if schema == nil {
+		return
+	}
+	ident := ""
+	if typ := modelType(model); typ != nil {
+		ident = modelIdentifier(typ)
+	}
+	if schema.Table != "" || ident != "" {
 		registry.mu.Lock()
-		if registry.byTable == nil {
-			registry.byTable = map[string]*ModelSchema{}
+		if schema.Table != "" {
+			if registry.byTable == nil {
+				registry.byTable = map[string]*ModelSchema{}
+			}
+			registry.byTable[schema.Table] = schema
 		}
-		registry.byTable[schema.Table] = schema
+		if ident != "" {
+			if registry.byModelIdent == nil {
+				registry.byModelIdent = map[string]*ModelSchema{}
+			}
+			registry.byModelIdent[ident] = schema
+		}
 		registry.mu.Unlock()
 	}
+}
+
+func (registry *Registry) getModelIdentifier(identifier string) (*ModelSchema, bool) {
+	if registry == nil || identifier == "" {
+		return nil, false
+	}
+	registry.mu.RLock()
+	schema, ok := registry.byModelIdent[identifier]
+	registry.mu.RUnlock()
+	return schema, ok
 }
 
 func (registry *Registry) GetTable(table string) (*ModelSchema, bool) {

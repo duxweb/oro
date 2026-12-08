@@ -3,6 +3,7 @@ package oro
 import (
 	"context"
 	"database/sql"
+	"sync"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -65,10 +66,101 @@ func TestStatementCacheClosesEvictedIdle(t *testing.T) {
 	}
 
 	cache.mu.Lock()
-	items, count, ringCap := len(cache.items), cache.count, cap(cache.ring)
+	items := len(cache.items)
+	listLen := 0
+	for n := cache.head; n != nil; n = n.next {
+		listLen++
+	}
 	cache.mu.Unlock()
-	if items > 2 || count > 2 || ringCap != 2 {
-		t.Fatalf("cache must stay bounded by maxSize: items=%d count=%d ringCap=%d", items, count, ringCap)
+	if items > 2 || listLen != items {
+		t.Fatalf("cache must stay bounded by maxSize: items=%d listLen=%d", items, listLen)
+	}
+}
+
+func TestStatementCacheLRUPreservesHotEntry(t *testing.T) {
+	db := openStmtCacheDB(t)
+	ctx := context.Background()
+	cache := newStatementCache(2)
+
+	hot, err := cache.acquire(ctx, db, "select 100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hotStmt := hot.stmt
+	cache.release(hot)
+
+	cold, err := cache.acquire(ctx, db, "select 200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	coldStmt := cold.stmt
+	cache.release(cold)
+
+	// Touch hot entry so cold becomes LRU.
+	hot2, err := cache.acquire(ctx, db, "select 100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hot2.stmt != hotStmt {
+		t.Fatal("expected hot statement hit")
+	}
+	cache.release(hot2)
+
+	// Insert a 3rd distinct statement; cold must be evicted, hot must survive.
+	burst, err := cache.acquire(ctx, db, "select 300")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache.release(burst)
+
+	if stmtUsable(coldStmt) {
+		t.Fatal("LRU cold statement must be evicted and closed")
+	}
+	if !stmtUsable(hotStmt) {
+		t.Fatal("hot statement must remain cached and usable")
+	}
+}
+
+func TestStatementCacheConcurrentColdPrepareSingleflight(t *testing.T) {
+	db := openStmtCacheDB(t)
+	ctx := context.Background()
+	cache := newStatementCache(8)
+
+	const workers = 16
+	var wg sync.WaitGroup
+	stmts := make([]*sql.Stmt, workers)
+	errs := make([]error, workers)
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			entry, err := cache.acquire(ctx, db, "select 42")
+			if err != nil {
+				errs[idx] = err
+				return
+			}
+			stmts[idx] = entry.stmt
+			cache.release(entry)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	var first *sql.Stmt
+	for i := 0; i < workers; i++ {
+		if errs[i] != nil {
+			t.Fatalf("worker %d failed: %v", i, errs[i])
+		}
+		if stmts[i] == nil {
+			t.Fatalf("worker %d got nil stmt", i)
+		}
+		if first == nil {
+			first = stmts[i]
+		} else if stmts[i] != first {
+			t.Fatalf("worker %d got different *sql.Stmt; expected singleflight sharing", i)
+		}
 	}
 }
 

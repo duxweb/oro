@@ -6,10 +6,36 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/duxweb/oro"
 	"github.com/duxweb/oro/internal/queryutil"
 )
+
+var sqlBuilderPool = sync.Pool{
+	New: func() any {
+		return &strings.Builder{}
+	},
+}
+
+func acquireSQLBuilder(initialCap int) *strings.Builder {
+	b := sqlBuilderPool.Get().(*strings.Builder)
+	b.Reset()
+	if initialCap > 0 && b.Cap() < initialCap {
+		b.Grow(initialCap)
+	}
+	return b
+}
+
+func releaseSQLBuilder(b *strings.Builder) {
+	if b == nil {
+		return
+	}
+	if b.Cap() <= 16384 {
+		b.Reset()
+		sqlBuilderPool.Put(b)
+	}
+}
 
 // Profile configures dialect-specific SQL syntax and hooks for Compiler.
 type Profile struct {
@@ -44,6 +70,14 @@ func (c *Compiler) QuoteIdent(name string) string {
 	q := c.Profile.QuoteChar
 	if q == "" {
 		q = `"`
+	}
+	if len(q) == 1 {
+		qb := q[0]
+		if strings.IndexByte(name, '.') < 0 && strings.IndexByte(name, qb) < 0 {
+			return q + name + q
+		}
+	} else if !strings.Contains(name, ".") && !strings.Contains(name, q) {
+		return q + name + q
 	}
 	qq := q + q
 	parts := strings.Split(name, ".")
@@ -132,84 +166,125 @@ func (c *Compiler) CompileSchema(change oro.SchemaChange) ([]oro.CompiledSQL, er
 }
 
 func (c *Compiler) CompileSelect(stmt oro.SelectAST) (oro.CompiledSQL, error) {
-	selectSQL := "*"
-	selectArgs := []any{}
+	b := acquireSQLBuilder(128)
+	defer releaseSQLBuilder(b)
+
+	args := []any{}
 	placeholderIndex := 1
-	if len(stmt.Select) > 0 {
-		parts := make([]string, 0, len(stmt.Select))
-		for _, item := range stmt.Select {
+
+	b.WriteString("select ")
+	if len(stmt.Select) == 0 {
+		b.WriteByte('*')
+	} else {
+		for index, item := range stmt.Select {
 			expr, itemArgs, nextIndex, err := c.compileSelectExpr(item, placeholderIndex)
 			if err != nil {
 				return oro.CompiledSQL{}, err
 			}
-			selectArgs = append(selectArgs, itemArgs...)
+			if index > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString(expr)
+			if len(itemArgs) > 0 {
+				args = append(args, itemArgs...)
+			}
 			placeholderIndex = nextIndex
-			parts = append(parts, expr)
 		}
-		selectSQL = strings.Join(parts, ", ")
 	}
 
 	sourceSQL, sourceArgs, placeholderIndex, err := c.compileSelectSource(stmt, placeholderIndex)
 	if err != nil {
 		return oro.CompiledSQL{}, err
 	}
-	sql := "select " + selectSQL + " from " + sourceSQL
-	joins, joinArgs, placeholderIndex, err := c.compileJoins(stmt.Joins, placeholderIndex)
-	if err != nil {
-		return oro.CompiledSQL{}, err
+	b.WriteString(" from ")
+	b.WriteString(sourceSQL)
+	if len(sourceArgs) > 0 {
+		args = append(args, sourceArgs...)
 	}
-	sql += joins
-	args := append(selectArgs, sourceArgs...)
-	args = append(args, joinArgs...)
 
-	where, whereArgs, err := c.compileWhere(stmt.Where, placeholderIndex)
-	if err != nil {
-		return oro.CompiledSQL{}, err
+	if len(stmt.Joins) > 0 {
+		joins, joinArgs, nextIndex, err := c.compileJoins(stmt.Joins, placeholderIndex)
+		if err != nil {
+			return oro.CompiledSQL{}, err
+		}
+		b.WriteString(joins)
+		if len(joinArgs) > 0 {
+			args = append(args, joinArgs...)
+		}
+		placeholderIndex = nextIndex
 	}
-	if where != "" {
-		sql += " where " + where
-		args = append(args, whereArgs...)
+
+	if len(stmt.Where) > 0 {
+		where, whereArgs, err := c.compileWhere(stmt.Where, placeholderIndex)
+		if err != nil {
+			return oro.CompiledSQL{}, err
+		}
+		if where != "" {
+			b.WriteString(" where ")
+			b.WriteString(where)
+			if len(whereArgs) > 0 {
+				args = append(args, whereArgs...)
+			}
+		}
 	}
-	group := c.compileGroup(stmt.Group)
-	if group != "" {
-		sql += " group by " + group
+	if len(stmt.Group) > 0 {
+		group := c.compileGroup(stmt.Group)
+		if group != "" {
+			b.WriteString(" group by ")
+			b.WriteString(group)
+		}
 	}
-	having, havingArgs, err := c.compileWhere(stmt.Having, len(args)+1)
-	if err != nil {
-		return oro.CompiledSQL{}, err
+	if len(stmt.Having) > 0 {
+		having, havingArgs, err := c.compileWhere(stmt.Having, len(args)+1)
+		if err != nil {
+			return oro.CompiledSQL{}, err
+		}
+		if having != "" {
+			b.WriteString(" having ")
+			b.WriteString(having)
+			if len(havingArgs) > 0 {
+				args = append(args, havingArgs...)
+			}
+		}
 	}
-	if having != "" {
-		sql += " having " + having
-		args = append(args, havingArgs...)
+	if len(stmt.Order) > 0 {
+		order, orderArgs := c.compileOrder(stmt.Order, len(args)+1)
+		if order != "" {
+			b.WriteString(" order by ")
+			b.WriteString(order)
+			if len(orderArgs) > 0 {
+				args = append(args, orderArgs...)
+			}
+		}
 	}
-	order, orderArgs := c.compileOrder(stmt.Order, len(args)+1)
-	if order != "" {
-		sql += " order by " + order
-		args = append(args, orderArgs...)
-	}
+	var numBuf [24]byte
 	if stmt.Limit != nil {
 		if *stmt.Limit < 0 {
 			return oro.CompiledSQL{}, &oro.Error{Op: c.op("select"), Kind: oro.ErrInvalidArgument, Field: "Limit"}
 		}
-		sql += fmt.Sprintf(" limit %d", *stmt.Limit)
+		b.WriteString(" limit ")
+		b.Write(strconv.AppendInt(numBuf[:0], int64(*stmt.Limit), 10))
 	}
 	if stmt.Offset != nil {
 		if *stmt.Offset < 0 {
 			return oro.CompiledSQL{}, &oro.Error{Op: c.op("select"), Kind: oro.ErrInvalidArgument, Field: "Offset"}
 		}
 		if stmt.Limit == nil && c.Profile.OffsetWithoutLimit != "" {
-			sql += c.Profile.OffsetWithoutLimit
+			b.WriteString(c.Profile.OffsetWithoutLimit)
 		}
-		sql += fmt.Sprintf(" offset %d", *stmt.Offset)
+		b.WriteString(" offset ")
+		b.Write(strconv.AppendInt(numBuf[:0], int64(*stmt.Offset), 10))
 	}
 	if c.Profile.CompileLock != nil {
 		lockSQL, err := c.Profile.CompileLock(stmt.Lock)
 		if err != nil {
 			return oro.CompiledSQL{}, err
 		}
-		sql += lockSQL
+		if lockSQL != "" {
+			b.WriteString(lockSQL)
+		}
 	}
-	return oro.CompiledSQL{SQL: sql, Args: args}, nil
+	return oro.CompiledSQL{SQL: b.String(), Args: args}, nil
 }
 
 func (c *Compiler) compileSelectExpr(item oro.SelectExpr, start int) (string, []any, int, error) {

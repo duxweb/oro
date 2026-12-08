@@ -2,6 +2,7 @@ package schemasnapshot
 
 import (
 	"database/sql"
+	"strings"
 	"time"
 
 	"github.com/duxweb/oro/internal/meta"
@@ -115,6 +116,67 @@ func InsertSQL(dialect Dialect, tableName string, model string, table meta.Table
 			syncedAt,
 		},
 	}
+}
+
+func BatchInsertSQL(dialect Dialect, tableName string, model string, table meta.TableSpec, columns []meta.ColumnSpec, syncedAt time.Time) queryast.CompiledSQL {
+	if len(columns) == 0 {
+		return queryast.CompiledSQL{}
+	}
+	if len(columns) == 1 {
+		return InsertSQL(dialect, tableName, model, table, columns[0], syncedAt)
+	}
+	if tableName == "" {
+		tableName = Table
+	}
+	var b strings.Builder
+	b.Grow(192 + len(columns)*32)
+	b.WriteString("insert into ")
+	b.WriteString(dialect.QuoteIdent(tableName))
+	b.WriteString(" (")
+	b.WriteString(dialect.QuoteIdent("model"))
+	b.WriteString(", ")
+	b.WriteString(dialect.QuoteIdent("table_name"))
+	b.WriteString(", ")
+	b.WriteString(dialect.QuoteIdent("field_name"))
+	b.WriteString(", ")
+	b.WriteString(dialect.QuoteIdent("column_name"))
+	b.WriteString(", ")
+	b.WriteString(dialect.QuoteIdent("logical_type"))
+	b.WriteString(", ")
+	b.WriteString(dialect.QuoteIdent("nullable"))
+	b.WriteString(", ")
+	b.WriteString(dialect.QuoteIdent("primary_key"))
+	b.WriteString(", ")
+	b.WriteString(dialect.QuoteIdent("synced_at"))
+	b.WriteString(") values ")
+
+	args := make([]any, 0, len(columns)*8)
+	argIndex := 1
+	for i, column := range columns {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteByte('(')
+		for col := 0; col < 8; col++ {
+			if col > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString(dialect.Placeholder(argIndex))
+			argIndex++
+		}
+		b.WriteByte(')')
+		args = append(args,
+			model,
+			table.Name,
+			column.FieldName,
+			column.ColumnName,
+			column.Type,
+			BoolInt(column.Nullable),
+			BoolInt(column.Primary),
+			syncedAt,
+		)
+	}
+	return queryast.CompiledSQL{SQL: b.String(), Args: args}
 }
 
 func FromRows(model string, rows []internaltypes.Map) *Snapshot {

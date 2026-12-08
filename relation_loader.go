@@ -5,7 +5,60 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"sync"
+	"unsafe"
 )
+
+var (
+	modelStructType = reflect.TypeFor[Model]()
+	modelEmbedCache sync.Map // map[reflect.Type]cachedModelEmbed
+)
+
+type cachedModelEmbed struct {
+	valid  bool
+	direct bool
+	offset uintptr
+	index  []int
+}
+
+func resolveModelEmbed(structType reflect.Type) cachedModelEmbed {
+	if cached, ok := modelEmbedCache.Load(structType); ok {
+		return cached.(cachedModelEmbed)
+	}
+	info := cachedModelEmbed{}
+	if field, ok := structType.FieldByName("Model"); ok && field.Type == modelStructType {
+		info.valid = true
+		info.index = field.Index
+		if offset, direct := directStructFieldOffset(structType, field.Index); direct {
+			info.direct = true
+			info.offset = offset
+		}
+	}
+	modelEmbedCache.Store(structType, info)
+	return info
+}
+
+func directStructFieldOffset(structType reflect.Type, index []int) (uintptr, bool) {
+	if structType == nil || structType.Kind() != reflect.Struct || len(index) == 0 {
+		return 0, false
+	}
+	var offset uintptr
+	current := structType
+	for i, fieldIdx := range index {
+		if current.Kind() != reflect.Struct || fieldIdx < 0 || fieldIdx >= current.NumField() {
+			return 0, false
+		}
+		f := current.Field(fieldIdx)
+		offset += f.Offset
+		if i < len(index)-1 {
+			if f.Type.Kind() != reflect.Struct {
+				return 0, false
+			}
+			current = f.Type
+		}
+	}
+	return offset, true
+}
 
 func loadModelRelations[T any](ctx context.Context, db *DB, schema *ModelSchema, models []*T, with []WithSpec) error {
 	values := make([]any, 0, len(models))
@@ -41,7 +94,7 @@ func loadBelongsTo(ctx context.Context, db *DB, sourceSchema *ModelSchema, model
 		return &Error{Op: "with", Kind: ErrUnknownField, Model: targetSchema.Name, Relation: relation.Name, Field: relation.ReferenceKey}
 	}
 
-	keys, err := modelFieldValues(models, relation.ForeignKey)
+	keys, err := modelFieldValuesByIndex(models, relation.ForeignKey, sourceField.Index)
 	if err != nil {
 		return err
 	}
@@ -79,7 +132,7 @@ func loadBelongsTo(ctx context.Context, db *DB, sourceSchema *ModelSchema, model
 		}
 	}
 	for _, model := range models {
-		sourceKey, err := modelFieldValue(model, sourceField.Name)
+		sourceKey, err := modelFieldValueByIndex(model, sourceField.Name, sourceField.Index)
 		if err != nil {
 			return err
 		}
@@ -105,7 +158,7 @@ func loadHas(ctx context.Context, db *DB, sourceSchema *ModelSchema, models []an
 		return &Error{Op: "with", Kind: ErrUnknownField, Model: targetSchema.Name, Relation: relation.Name, Field: relation.ForeignKey}
 	}
 
-	keys, err := modelFieldValues(models, relation.ReferenceKey)
+	keys, err := modelFieldValuesByIndex(models, relation.ReferenceKey, sourceField.Index)
 	if err != nil {
 		return err
 	}
@@ -145,7 +198,7 @@ func loadHas(ctx context.Context, db *DB, sourceSchema *ModelSchema, models []an
 		}
 	}
 	for _, model := range models {
-		sourceKey, err := modelFieldValue(model, sourceField.Name)
+		sourceKey, err := modelFieldValueByIndex(model, sourceField.Name, sourceField.Index)
 		if err != nil {
 			return err
 		}
@@ -342,13 +395,14 @@ func loadDynamicBelongsTo(ctx context.Context, db *DB, sourceSchema *ModelSchema
 		return err
 	}
 	groupedIDs := map[string][]any{}
-	modelKeys := map[any]string{}
+	groupedSeen := map[string]map[any]struct{}{}
+	modelKeys := make(map[any]string, len(models))
 	for _, model := range models {
-		idValue, err := modelFieldValue(model, sourceIDField.Name)
+		idValue, err := modelFieldValueByIndex(model, sourceIDField.Name, sourceIDField.Index)
 		if err != nil {
 			return err
 		}
-		typeValue, err := modelFieldValue(model, sourceTypeField.Name)
+		typeValue, err := modelFieldValueByIndex(model, sourceTypeField.Name, sourceTypeField.Index)
 		if err != nil {
 			return err
 		}
@@ -361,7 +415,15 @@ func loadDynamicBelongsTo(ctx context.Context, db *DB, sourceSchema *ModelSchema
 			continue
 		}
 		modelKeys[model] = dynamicRelationKey(typeName, idKey)
-		groupedIDs[typeName] = appendUniqueComparable(groupedIDs[typeName], idValue)
+		seen := groupedSeen[typeName]
+		if seen == nil {
+			seen = map[any]struct{}{}
+			groupedSeen[typeName] = seen
+		}
+		if _, exists := seen[idKey]; !exists {
+			seen[idKey] = struct{}{}
+			groupedIDs[typeName] = append(groupedIDs[typeName], idValue)
+		}
 	}
 	targetsByKey := map[string]any{}
 	for typeName, ids := range groupedIDs {
@@ -414,13 +476,7 @@ func dynamicRelationSchemaForType(db *DB, typeName string) (*ModelSchema, bool) 
 	if schema, ok := db.runtime.Registry.GetIdentifier(typeName); ok {
 		return schema, true
 	}
-	for _, schema := range db.runtime.Registry.Schemas() {
-		typ, ok := db.runtime.Registry.TypeForSchema(schema)
-		if ok && modelIdentifier(typ) == typeName {
-			return schema, true
-		}
-	}
-	return nil, false
+	return db.runtime.Registry.getModelIdentifier(typeName)
 }
 
 func dynamicRelationKey(typeName string, id any) string {
@@ -432,20 +488,16 @@ func stringifyComparableKey(value any) string {
 	if key == nil {
 		return ""
 	}
-	return fmt.Sprintf("%T:%v", key, key)
-}
-
-func appendUniqueComparable(values []any, value any) []any {
-	key := comparableKey(value)
-	if key == nil {
-		return values
+	switch typed := key.(type) {
+	case uint64:
+		return "u:" + strconv.FormatUint(typed, 10)
+	case int64:
+		return "i:" + strconv.FormatInt(typed, 10)
+	case string:
+		return "s:" + typed
+	default:
+		return fmt.Sprintf("%T:%v", key, key)
 	}
-	for _, item := range values {
-		if comparableKey(item) == key {
-			return values
-		}
-	}
-	return append(values, value)
 }
 
 func loadDynamicHasMany(ctx context.Context, db *DB, sourceSchema *ModelSchema, models []any, relation RelationSchema, callback func(*RelationQuery)) error {
@@ -465,7 +517,7 @@ func loadDynamicHasMany(ctx context.Context, db *DB, sourceSchema *ModelSchema, 
 	if err != nil {
 		return err
 	}
-	keys, err := modelFieldValues(models, sourcePrimary.Name)
+	keys, err := modelFieldValuesByIndex(models, sourcePrimary.Name, sourcePrimary.Index)
 	if err != nil {
 		return err
 	}
@@ -503,7 +555,7 @@ func loadDynamicHasMany(ctx context.Context, db *DB, sourceSchema *ModelSchema, 
 		}
 	}
 	for _, model := range models {
-		sourceKey, err := modelFieldValue(model, sourcePrimary.Name)
+		sourceKey, err := modelFieldValueByIndex(model, sourcePrimary.Name, sourcePrimary.Index)
 		if err != nil {
 			return err
 		}
@@ -527,7 +579,11 @@ func loadManyToMany(ctx context.Context, db *DB, sourceSchema *ModelSchema, mode
 	if len(sourceSchema.Primary) > 0 {
 		sourceFieldName = sourceSchema.Primary[0]
 	}
-	sourceKeys, err := modelFieldValues(models, sourceFieldName)
+	var sourceFieldIndex []int
+	if sf, ok := sourceSchema.FieldByGo[sourceFieldName]; ok {
+		sourceFieldIndex = sf.Index
+	}
+	sourceKeys, err := modelFieldValuesByIndex(models, sourceFieldName, sourceFieldIndex)
 	if err != nil {
 		return err
 	}
@@ -620,7 +676,7 @@ func loadManyToMany(ctx context.Context, db *DB, sourceSchema *ModelSchema, mode
 		}
 	}
 	for _, model := range models {
-		sourceValue, err := modelFieldValue(model, sourceFieldName)
+		sourceValue, err := modelFieldValueByIndex(model, sourceFieldName, sourceFieldIndex)
 		if err != nil {
 			return err
 		}
@@ -654,10 +710,14 @@ func newMappedModel(db *DB, schema *ModelSchema, row Map) (any, error) {
 }
 
 func modelFieldValues(models []any, field string) ([]any, error) {
+	return modelFieldValuesByIndex(models, field, nil)
+}
+
+func modelFieldValuesByIndex(models []any, field string, index []int) ([]any, error) {
 	values := make([]any, 0, len(models))
 	seen := make(map[any]struct{}, len(models))
 	var cachedType reflect.Type
-	var cachedIndex []int
+	cachedIndex := index
 	for _, model := range models {
 		rv := reflect.ValueOf(model)
 		for rv.Kind() == reflect.Pointer {
@@ -666,7 +726,7 @@ func modelFieldValues(models []any, field string) ([]any, error) {
 			}
 			rv = rv.Elem()
 		}
-		if rv.Type() != cachedType {
+		if len(cachedIndex) == 0 || (len(index) == 0 && rv.Type() != cachedType) {
 			sf, ok := rv.Type().FieldByName(field)
 			if !ok {
 				return nil, &Error{Op: "with", Kind: ErrUnknownField, Field: field}
@@ -693,12 +753,23 @@ func modelFieldValues(models []any, field string) ([]any, error) {
 }
 
 func modelFieldValue(model any, field string) (any, error) {
+	return modelFieldValueByIndex(model, field, nil)
+}
+
+func modelFieldValueByIndex(model any, field string, index []int) (any, error) {
 	value := reflect.ValueOf(model)
 	for value.Kind() == reflect.Pointer {
 		if value.IsNil() {
 			return nil, &Error{Op: "with", Kind: ErrInvalidArgument}
 		}
 		value = value.Elem()
+	}
+	if len(index) > 0 {
+		fieldValue, ok := fieldByIndexReadSafe(value, index)
+		if !ok {
+			return nil, &Error{Op: "with", Kind: ErrUnknownField, Field: field}
+		}
+		return fieldValue.Interface(), nil
 	}
 	fieldValue := value.FieldByName(field)
 	if !fieldValue.IsValid() {
@@ -712,9 +783,22 @@ func setLoadedRelation(model any, name string, loaded loadedRelation) error {
 	if !value.IsValid() || value.Kind() != reflect.Pointer || value.IsNil() {
 		return &Error{Op: "with", Kind: ErrInvalidArgument}
 	}
-	structValue := value.Elem()
-	modelField := structValue.FieldByName("Model")
-	if !modelField.IsValid() || !modelField.CanAddr() || modelField.Type() != reflect.TypeOf(Model{}) {
+	structType := value.Type().Elem()
+	if structType.Kind() != reflect.Struct {
+		return &Error{Op: "with", Kind: ErrInvalidArgument}
+	}
+	embed := resolveModelEmbed(structType)
+	if !embed.valid {
+		return &Error{Op: "with", Kind: ErrInvalidArgument}
+	}
+	if embed.direct {
+		basePtr := unsafe.Pointer(value.Pointer())
+		state := (*Model)(unsafe.Add(basePtr, embed.offset)).ensureRelationMap()
+		state.relations[name] = loaded
+		return nil
+	}
+	modelField, ok := fieldByIndexSafe(value.Elem(), embed.index)
+	if !ok || !modelField.IsValid() || !modelField.CanAddr() || modelField.Type() != modelStructType {
 		return &Error{Op: "with", Kind: ErrInvalidArgument}
 	}
 	state := modelField.Addr().Interface().(*Model).ensureRelationMap()
@@ -726,20 +810,112 @@ func comparableKey(value any) any {
 	if value == nil {
 		return nil
 	}
-	// comparableKeyValue already normalizes every integer kind (including named
-	// types and Null[T]) to int64/uint64, so only those two cases can match.
-	value = comparableKeyValue(value)
-	switch typedValue := value.(type) {
-	case int64:
-		return strconv.FormatInt(typedValue, 10)
+	switch typed := value.(type) {
 	case uint64:
-		return strconv.FormatUint(typedValue, 10)
+		return typed
+	case uint:
+		return uint64(typed)
+	case uint32:
+		return uint64(typed)
+	case uint16:
+		return uint64(typed)
+	case uint8:
+		return uint64(typed)
+	case uintptr:
+		return uint64(typed)
+	case int64:
+		if typed >= 0 {
+			return uint64(typed)
+		}
+		return typed
+	case int:
+		if typed >= 0 {
+			return uint64(typed)
+		}
+		return int64(typed)
+	case int32:
+		if typed >= 0 {
+			return uint64(typed)
+		}
+		return int64(typed)
+	case int16:
+		if typed >= 0 {
+			return uint64(typed)
+		}
+		return int64(typed)
+	case int8:
+		if typed >= 0 {
+			return uint64(typed)
+		}
+		return int64(typed)
+	case string:
+		return typed
+	case []byte:
+		return string(typed)
+	case Null[uint64]:
+		if !typed.Valid {
+			return nil
+		}
+		return typed.Value
+	case Null[uint]:
+		if !typed.Valid {
+			return nil
+		}
+		return uint64(typed.Value)
+	case Null[int64]:
+		if !typed.Valid {
+			return nil
+		}
+		if typed.Value >= 0 {
+			return uint64(typed.Value)
+		}
+		return typed.Value
+	case Null[int]:
+		if !typed.Valid {
+			return nil
+		}
+		if typed.Value >= 0 {
+			return uint64(typed.Value)
+		}
+		return int64(typed.Value)
+	case Null[string]:
+		if !typed.Valid {
+			return nil
+		}
+		return typed.Value
+	case *uint64:
+		if typed == nil {
+			return nil
+		}
+		return *typed
+	case *uint:
+		if typed == nil {
+			return nil
+		}
+		return uint64(*typed)
+	case *int64:
+		if typed == nil {
+			return nil
+		}
+		if *typed >= 0 {
+			return uint64(*typed)
+		}
+		return *typed
+	case *int:
+		if typed == nil {
+			return nil
+		}
+		if *typed >= 0 {
+			return uint64(*typed)
+		}
+		return int64(*typed)
+	case *string:
+		if typed == nil {
+			return nil
+		}
+		return *typed
 	}
-	reflectValue := reflect.ValueOf(value)
-	if !reflectValue.IsValid() || !reflectValue.Type().Comparable() {
-		return nil
-	}
-	return value
+	return comparableKeyValue(value)
 }
 
 func comparableKeyValue(value any) any {
@@ -757,11 +933,15 @@ func comparableKeyValue(value any) any {
 		if !reflectValue.FieldByName("Valid").Bool() {
 			return nil
 		}
-		return comparableKeyValue(reflectValue.FieldByName("Value").Interface())
+		return comparableKey(reflectValue.FieldByName("Value").Interface())
 	}
 	switch reflectValue.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		return reflectValue.Int()
+		v := reflectValue.Int()
+		if v >= 0 {
+			return uint64(v)
+		}
+		return v
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		return reflectValue.Uint()
 	case reflect.String:
