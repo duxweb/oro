@@ -188,32 +188,6 @@ func (noopQueryPlanner) BuildDelete(spec WriteSpec) (Statement, error) {
 	return DeleteAST{Table: spec.Table, Where: spec.Where}, nil
 }
 
-type noopExecutor struct{}
-
-func (noopExecutor) Query(ctx context.Context, exec ExecContext, sql CompiledSQL) (*RowsResult, error) {
-	return &RowsResult{}, nil
-}
-
-func (noopExecutor) Exec(ctx context.Context, exec ExecContext, sql CompiledSQL) (ExecResult, error) {
-	return ExecResult{}, nil
-}
-
-type noopMapper struct{}
-
-func (noopMapper) MapModel(schema *ModelSchema, row Map, dest any) error {
-	return nil
-}
-
-func (noopMapper) MapDTO(row Map, dest any) error {
-	return nil
-}
-
-type noopSyncer struct{}
-
-func (noopSyncer) Sync(ctx context.Context, db *DB) error {
-	return nil
-}
-
 type Registry struct {
 	inner        *internalregistry.Registry[ModelSchema]
 	mu           sync.RWMutex

@@ -1,7 +1,6 @@
 package sqlite
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/duxweb/oro"
@@ -68,54 +67,25 @@ func (dialect) CompileSchema(change oro.SchemaChange) ([]oro.CompiledSQL, error)
 	return sqliteCompiler.CompileSchema(change)
 }
 
+var sqliteTypeMap = sqldialect.TypeMap{
+	StringDefault: "text",
+	Text:          "text",
+	Bool:          "integer",
+	Int:           "integer",
+	Uint:          "integer",
+	Int64:         "integer",
+	Uint64:        "integer",
+	Decimal:       "numeric",
+	Float:         "real",
+	Double:        "real",
+	Binary:        "blob",
+	JSON:          "text",
+	UUID:          "text",
+	DateTime:      "datetime",
+}
+
 func sqliteDataType(column oro.ColumnSpec) (string, error) {
-	switch column.Type {
-	case "string":
-		if column.Size > 0 {
-			return fmt.Sprintf("varchar(%d)", column.Size), nil
-		}
-		return "text", nil
-	case "text":
-		return "text", nil
-	case "bool", "uint", "uint64", "uint32", "int", "int64", "int32":
-		return "integer", nil
-	case "decimal":
-		if column.Precision <= 0 {
-			return "numeric", nil
-		}
-		return fmt.Sprintf("numeric(%d,%d)", column.Precision, column.Scale), nil
-	case "float", "double":
-		return "real", nil
-	case "binary":
-		return "blob", nil
-	case "json", "string_array", "int_array", "uuid":
-		return "text", nil
-	case "time.Time":
-		return "datetime", nil
-	case "date":
-		return "date", nil
-	case "time":
-		return "time", nil
-	case "enum", "email", "url", "ip", "mac", "phone", "slug", "color", "point":
-		if column.Size > 0 {
-			return fmt.Sprintf("varchar(%d)", column.Size), nil
-		}
-		return "text", nil
-	default:
-		if strings.Contains(column.Type, "time.Time") {
-			return "datetime", nil
-		}
-		if strings.Contains(column.Type, "Decimal") {
-			if column.Precision > 0 {
-				return fmt.Sprintf("numeric(%d,%d)", column.Precision, column.Scale), nil
-			}
-			return "numeric", nil
-		}
-		if strings.Contains(column.Type, "JSON") {
-			return "text", nil
-		}
-		return "text", nil
-	}
+	return sqldialect.StandardDataType(column, sqliteTypeMap)
 }
 
 func compileSQLiteLock(lock oro.LockSpec) (string, error) {
@@ -159,15 +129,5 @@ func compileSQLiteCreateIndex(c *sqldialect.Compiler, table string, index oro.In
 	if index.FullText {
 		return nil, &oro.Error{Op: "sqlite.schema", Kind: oro.ErrUnsupported}
 	}
-	columns := make([]string, 0, len(index.Fields))
-	for _, field := range index.Fields {
-		columns = append(columns, c.QuoteIdent(field))
-	}
-	unique := ""
-	if index.Unique {
-		unique = "unique "
-	}
-	return []oro.CompiledSQL{{
-		SQL: "create " + unique + "index if not exists " + c.QuoteIdent(index.Name) + " on " + c.QuoteIdent(table) + " (" + strings.Join(columns, ", ") + ")",
-	}}, nil
+	return c.CompileStandardCreateIndex(table, index, true), nil
 }

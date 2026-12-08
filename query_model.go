@@ -27,50 +27,30 @@ const (
 	softDeleteOnly
 )
 
+func (query *ModelQuery[T]) cloneWith(fn func(*QuerySpec)) *ModelQuery[T] {
+	clone := *query
+	fn(&clone.spec)
+	return &clone
+}
+
 // Where adds AND conditions to the model query.
 func (query *ModelQuery[T]) Where(field any, args ...any) *ModelQuery[T] {
-	clone := *query
-	conditions, err := appendWhereCondition(clipSlice(clone.spec.Where), "and", field, args...)
-	if err != nil {
-		clone.spec.SelectErr = err
-		return &clone
-	}
-	clone.spec.Where = conditions
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendWhere("and", field, args...) })
 }
 
 // OrWhere adds OR conditions to the model query.
 func (query *ModelQuery[T]) OrWhere(field any, args ...any) *ModelQuery[T] {
-	clone := *query
-	conditions, err := appendWhereCondition(clipSlice(clone.spec.Where), "or", field, args...)
-	if err != nil {
-		clone.spec.SelectErr = err
-		return &clone
-	}
-	clone.spec.Where = conditions
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendWhere("or", field, args...) })
 }
 
 // WhereGroup adds a grouped AND condition built by fn.
 func (query *ModelQuery[T]) WhereGroup(fn func(w *WhereBuilder)) *ModelQuery[T] {
-	clone := *query
-	condition := buildWhereGroup("and", fn)
-	if condition.Op == "empty_group" {
-		return &clone
-	}
-	clone.spec.Where = append(clipSlice(clone.spec.Where), condition)
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendWhereGroup("and", fn) })
 }
 
 // OrWhereGroup adds a grouped OR condition built by fn.
 func (query *ModelQuery[T]) OrWhereGroup(fn func(w *WhereBuilder)) *ModelQuery[T] {
-	clone := *query
-	condition := buildWhereGroup("or", fn)
-	if condition.Op == "empty_group" {
-		return &clone
-	}
-	clone.spec.Where = append(clipSlice(clone.spec.Where), condition)
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendWhereGroup("or", fn) })
 }
 
 // WhereWhen applies fn only when condition is true.
@@ -83,54 +63,32 @@ func (query *ModelQuery[T]) WhereWhen(condition bool, fn func(w *WhereBuilder)) 
 
 // WhereRaw adds a raw SQL WHERE fragment with bound arguments.
 func (query *ModelQuery[T]) WhereRaw(sql string, args ...any) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Where = append(clipSlice(clone.spec.Where), withBool("and", RawCondition(sql, args...)))
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendWhereCondition(RawCondition(sql, args...)) })
 }
 
 // WhereColumn compares two fields or columns in the WHERE clause.
 func (query *ModelQuery[T]) WhereColumn(left string, args ...string) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Where = append(clipSlice(clone.spec.Where), withBool("and", buildColumnCondition(left, args...)))
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendWhereCondition(buildColumnCondition(left, args...)) })
 }
 
 // WhereIn adds an IN subquery condition.
 func (query *ModelQuery[T]) WhereIn(field string, source QuerySource) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Where = append(clipSlice(clone.spec.Where), withBool("and", buildInCondition(field, source)))
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendWhereCondition(buildInCondition(field, source)) })
 }
 
 // WhereExists adds an EXISTS subquery condition.
 func (query *ModelQuery[T]) WhereExists(source QuerySource) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Where = append(clipSlice(clone.spec.Where), withBool("and", buildExistsCondition(source)))
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendWhereCondition(buildExistsCondition(source)) })
 }
 
 // Select sets explicit model fields, expressions, or aggregates to read.
 func (query *ModelQuery[T]) Select(items ...any) *ModelQuery[T] {
-	clone := *query
-	exprs, err := selectExprs(items)
-	if err != nil {
-		clone.spec.SelectErr = err
-		return &clone
-	}
-	clone.spec.Select = append(clipSlice(clone.spec.Select), exprs...)
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendSelect(items...) })
 }
 
 // With eager-loads a relation, optionally customizing the relation query.
 func (query *ModelQuery[T]) With(relation any, callbacks ...func(*RelationQuery)) *ModelQuery[T] {
-	clone := *query
-	with, err := buildWithSpec(relation, callbacks)
-	if err != nil {
-		clone.spec.SelectErr = err
-		return &clone
-	}
-	clone.spec.With = append(clipSlice(clone.spec.With), with)
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendWith(relation, callbacks...) })
 }
 
 // For constrains the query to records related to relation.
@@ -152,9 +110,7 @@ func (query *ModelQuery[T]) For(relation Relation) *ModelQuery[T] {
 
 // As sets a table alias for the query.
 func (query *ModelQuery[T]) As(alias string) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Alias = alias
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.Alias = alias })
 }
 
 // SelectHidden includes hidden model fields in the select list.
@@ -181,181 +137,122 @@ func (query *ModelQuery[T]) SkipEvents() *ModelQuery[T] {
 
 // UsePrimary forces reads to use the primary connection.
 func (query *ModelQuery[T]) UsePrimary() *ModelQuery[T] {
-	clone := *query
-	clone.spec.UsePrimary = true
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.UsePrimary = true })
 }
 
 // Cache enables query result caching for ttl.
 func (query *ModelQuery[T]) Cache(ttl time.Duration) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Cache.Enabled = true
-	clone.spec.Cache.TTL = int64(ttl)
-	if ttl <= 0 {
-		clone.spec.SelectErr = &Error{Op: "cache", Kind: ErrInvalidArgument}
-	}
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.setCache(ttl) })
 }
 
 // CacheKey sets an explicit cache key.
 func (query *ModelQuery[T]) CacheKey(key string) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Cache.Key = key
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.Cache.Key = key })
 }
 
 // CacheTags adds cache invalidation tags.
 func (query *ModelQuery[T]) CacheTags(tags ...string) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Cache.Tags = append(clipSlice(clone.spec.Cache.Tags), tags...)
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendCacheTags(tags...) })
 }
 
 // Timeout sets a per-query timeout.
 func (query *ModelQuery[T]) Timeout(timeout time.Duration) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Timeout = int64(timeout)
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.Timeout = int64(timeout) })
 }
 
 // Join adds an inner join.
 func (query *ModelQuery[T]) Join(source any, fn func(j *Join)) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Joins = append(clipSlice(clone.spec.Joins), buildJoin(JoinInner, source, fn))
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendJoin(JoinInner, source, fn) })
 }
 
 // LeftJoin adds a left join.
 func (query *ModelQuery[T]) LeftJoin(source any, fn func(j *Join)) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Joins = append(clipSlice(clone.spec.Joins), buildJoin(JoinLeft, source, fn))
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendJoin(JoinLeft, source, fn) })
 }
 
 // RightJoin adds a right join.
 func (query *ModelQuery[T]) RightJoin(source any, fn func(j *Join)) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Joins = append(clipSlice(clone.spec.Joins), buildJoin(JoinRight, source, fn))
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendJoin(JoinRight, source, fn) })
 }
 
 // FullJoin adds a full join.
 func (query *ModelQuery[T]) FullJoin(source any, fn func(j *Join)) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Joins = append(clipSlice(clone.spec.Joins), buildJoin(JoinFull, source, fn))
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendJoin(JoinFull, source, fn) })
 }
 
 // CrossJoin adds a cross join.
 func (query *ModelQuery[T]) CrossJoin(table string) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Joins = append(clipSlice(clone.spec.Joins), buildJoin(JoinCross, table, nil))
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendJoin(JoinCross, table, nil) })
 }
 
 // JoinRaw adds a raw join fragment.
 func (query *ModelQuery[T]) JoinRaw(sql string, args ...any) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Joins = append(clipSlice(clone.spec.Joins), JoinAST{
-		Raw: &RawSpec{SQL: sql, Args: args},
-	})
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendJoinRaw(sql, args...) })
 }
 
 // OrderBy orders by fields ascending.
 func (query *ModelQuery[T]) OrderBy(fields ...string) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Order = append(clipSlice(clone.spec.Order), orderExprs(false, fields)...)
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendOrder(false, fields...) })
 }
 
 // OrderByDesc orders by fields descending.
 func (query *ModelQuery[T]) OrderByDesc(fields ...string) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Order = append(clipSlice(clone.spec.Order), orderExprs(true, fields)...)
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendOrder(true, fields...) })
 }
 
 // OrderByRaw adds a raw ORDER BY expression.
 func (query *ModelQuery[T]) OrderByRaw(sql string, args ...any) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Order = append(clipSlice(clone.spec.Order), OrderExpr{Expr: sql, Raw: true, Args: args})
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendOrderRaw(sql, args...) })
 }
 
 // GroupBy groups results by fields.
 func (query *ModelQuery[T]) GroupBy(fields ...string) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Group = append(clipSlice(clone.spec.Group), fields...)
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendGroup(fields...) })
 }
 
 // Having adds AND conditions to the HAVING clause.
 func (query *ModelQuery[T]) Having(field string, args ...any) *ModelQuery[T] {
-	clone := *query
-	conditions, err := buildConditions(field, args...)
-	if err != nil {
-		clone.spec.SelectErr = err
-		return &clone
-	}
-	clone.spec.Having = append(clipSlice(clone.spec.Having), conditionsWithBool("and", conditions)...)
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendHaving(field, args...) })
 }
 
 // HavingColumn compares two columns in the HAVING clause.
 func (query *ModelQuery[T]) HavingColumn(left string, args ...string) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Having = append(clipSlice(clone.spec.Having), withBool("and", buildColumnCondition(left, args...)))
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendHavingCondition(buildColumnCondition(left, args...)) })
 }
 
 // HavingIn adds an IN subquery to the HAVING clause.
 func (query *ModelQuery[T]) HavingIn(field string, source QuerySource) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Having = append(clipSlice(clone.spec.Having), withBool("and", buildInCondition(field, source)))
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendHavingCondition(buildInCondition(field, source)) })
 }
 
 // HavingExists adds an EXISTS subquery to the HAVING clause.
 func (query *ModelQuery[T]) HavingExists(source QuerySource) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Having = append(clipSlice(clone.spec.Having), withBool("and", buildExistsCondition(source)))
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendHavingCondition(buildExistsCondition(source)) })
 }
 
 // HavingRaw adds a raw HAVING fragment with bound arguments.
 func (query *ModelQuery[T]) HavingRaw(sql string, args ...any) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Having = append(clipSlice(clone.spec.Having), withBool("and", RawCondition(sql, args...)))
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.appendHavingCondition(RawCondition(sql, args...)) })
 }
 
 // Limit sets the maximum number of rows.
 func (query *ModelQuery[T]) Limit(limit int) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Limit = &limit
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.Limit = &limit })
 }
 
 // Offset sets the number of rows to skip.
 func (query *ModelQuery[T]) Offset(offset int) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Offset = &offset
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.Offset = &offset })
 }
 
 // LockForUpdate adds a FOR UPDATE lock.
 func (query *ModelQuery[T]) LockForUpdate(options ...LockOption) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Lock = applyLockOptions(LockUpdate, options)
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.setLock(LockUpdate, options) })
 }
 
 // LockForShare adds a FOR SHARE lock.
 func (query *ModelQuery[T]) LockForShare(options ...LockOption) *ModelQuery[T] {
-	clone := *query
-	clone.spec.Lock = applyLockOptions(LockShare, options)
-	return &clone
+	return query.cloneWith(func(s *QuerySpec) { s.setLock(LockShare, options) })
 }
 
 // WithDeleted includes soft-deleted rows.

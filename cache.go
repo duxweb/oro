@@ -16,10 +16,6 @@ type CacheManager struct {
 // MemoryCacheStore is Oro's built-in in-memory cache implementation.
 type MemoryCacheStore = memcache.Store
 
-type cachePayload struct {
-	Rows []Map `json:"rows"`
-}
-
 func NewMemoryCacheStore() *MemoryCacheStore {
 	return memcache.New(memcache.Errors{
 		KeyRequired:     &Error{Op: "cache", Kind: ErrCacheKeyRequired},

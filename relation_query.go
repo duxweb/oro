@@ -13,38 +13,22 @@ type RelationQuery struct {
 }
 
 func (query *RelationQuery) Where(field any, args ...any) *RelationQuery {
-	conditions, err := appendWhereCondition(query.spec.Where, "and", field, args...)
-	if err != nil {
-		query.spec.SelectErr = err
-		return query
-	}
-	query.spec.Where = conditions
+	query.spec.appendWhere("and", field, args...)
 	return query
 }
 
 func (query *RelationQuery) OrWhere(field any, args ...any) *RelationQuery {
-	conditions, err := appendWhereCondition(query.spec.Where, "or", field, args...)
-	if err != nil {
-		query.spec.SelectErr = err
-		return query
-	}
-	query.spec.Where = conditions
+	query.spec.appendWhere("or", field, args...)
 	return query
 }
 
 func (query *RelationQuery) WhereGroup(fn func(w *WhereBuilder)) *RelationQuery {
-	condition := buildWhereGroup("and", fn)
-	if condition.Op != "empty_group" {
-		query.spec.Where = append(query.spec.Where, condition)
-	}
+	query.spec.appendWhereGroup("and", fn)
 	return query
 }
 
 func (query *RelationQuery) OrWhereGroup(fn func(w *WhereBuilder)) *RelationQuery {
-	condition := buildWhereGroup("or", fn)
-	if condition.Op != "empty_group" {
-		query.spec.Where = append(query.spec.Where, condition)
-	}
+	query.spec.appendWhereGroup("or", fn)
 	return query
 }
 
@@ -56,22 +40,22 @@ func (query *RelationQuery) WhereWhen(condition bool, fn func(w *WhereBuilder)) 
 }
 
 func (query *RelationQuery) WhereRaw(sql string, args ...any) *RelationQuery {
-	query.spec.Where = append(query.spec.Where, withBool("and", RawCondition(sql, args...)))
+	query.spec.appendWhereCondition(RawCondition(sql, args...))
 	return query
 }
 
 func (query *RelationQuery) WhereColumn(left string, args ...string) *RelationQuery {
-	query.spec.Where = append(query.spec.Where, withBool("and", buildColumnCondition(left, args...)))
+	query.spec.appendWhereCondition(buildColumnCondition(left, args...))
 	return query
 }
 
 func (query *RelationQuery) OrderBy(fields ...string) *RelationQuery {
-	query.spec.Order = append(query.spec.Order, orderExprs(false, fields)...)
+	query.spec.appendOrder(false, fields...)
 	return query
 }
 
 func (query *RelationQuery) OrderByDesc(fields ...string) *RelationQuery {
-	query.spec.Order = append(query.spec.Order, orderExprs(true, fields)...)
+	query.spec.appendOrder(true, fields...)
 	return query
 }
 
@@ -81,12 +65,7 @@ func (query *RelationQuery) Limit(limit int) *RelationQuery {
 }
 
 func (query *RelationQuery) With(relation any, callbacks ...func(*RelationQuery)) *RelationQuery {
-	with, err := buildWithSpec(relation, callbacks)
-	if err != nil {
-		query.spec.SelectErr = err
-		return query
-	}
-	query.spec.With = append(query.spec.With, with)
+	query.spec.appendWith(relation, callbacks...)
 	return query
 }
 

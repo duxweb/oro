@@ -176,14 +176,6 @@ func assignValueInLocation(dest reflect.Value, value any, loc *time.Location) er
 		}
 		dest.SetBool(boolValue)
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		if dest.Type() == timeType {
-			timeValue, err := toTime(value)
-			if err != nil {
-				return err
-			}
-			setTimeValue(dest, timeInLocation(timeValue, loc))
-			return nil
-		}
 		intValue, err := toInt64(value)
 		if err != nil {
 			return err

@@ -1,7 +1,6 @@
 package mysql
 
 import (
-	"fmt"
 	"sort"
 	"strings"
 
@@ -69,68 +68,26 @@ func (dialect) CompileSchema(change oro.SchemaChange) ([]oro.CompiledSQL, error)
 	return mysqlCompiler.CompileSchema(change)
 }
 
+var mysqlTypeMap = sqldialect.TypeMap{
+	StringDefault: "varchar(255)",
+	Text:          "longtext",
+	Bool:          "boolean",
+	Int:           "int",
+	Uint:          "int unsigned",
+	Int64:         "bigint",
+	Uint64:        "bigint unsigned",
+	Decimal:       "decimal",
+	Float:         "float",
+	Double:        "double",
+	Binary:        "longblob",
+	JSON:          "json",
+	UUID:          "char(36)",
+	DateTime:      "datetime",
+	Point:         "point",
+}
+
 func mysqlDataType(column oro.ColumnSpec) (string, error) {
-	switch column.Type {
-	case "string":
-		if column.Size > 0 {
-			return fmt.Sprintf("varchar(%d)", column.Size), nil
-		}
-		return "varchar(255)", nil
-	case "text":
-		return "longtext", nil
-	case "bool":
-		return "boolean", nil
-	case "int", "int32":
-		return "int", nil
-	case "uint", "uint32":
-		return "int unsigned", nil
-	case "uint64":
-		return "bigint unsigned", nil
-	case "int64":
-		return "bigint", nil
-	case "decimal":
-		if column.Precision <= 0 {
-			return "decimal", nil
-		}
-		return fmt.Sprintf("decimal(%d,%d)", column.Precision, column.Scale), nil
-	case "float":
-		return "float", nil
-	case "double":
-		return "double", nil
-	case "binary":
-		return "longblob", nil
-	case "json", "string_array", "int_array":
-		return "json", nil
-	case "uuid":
-		return "char(36)", nil
-	case "time.Time":
-		return "datetime", nil
-	case "date":
-		return "date", nil
-	case "time":
-		return "time", nil
-	case "enum", "email", "url", "ip", "mac", "phone", "slug", "color":
-		if column.Size > 0 {
-			return fmt.Sprintf("varchar(%d)", column.Size), nil
-		}
-		return "varchar(255)", nil
-	case "point":
-		return "point", nil
-	default:
-		if strings.Contains(column.Type, "time.Time") {
-			return "datetime", nil
-		}
-		if strings.Contains(column.Type, "Decimal") {
-			if column.Precision > 0 {
-				return fmt.Sprintf("decimal(%d,%d)", column.Precision, column.Scale), nil
-			}
-			return "decimal", nil
-		}
-		if strings.Contains(column.Type, "JSON") {
-			return "json", nil
-		}
-		return "longtext", nil
-	}
+	return sqldialect.StandardDataType(column, mysqlTypeMap)
 }
 
 func compileMySQLUpsert(c *sqldialect.Compiler, stmt oro.InsertAST) (oro.CompiledSQL, error) {
@@ -255,16 +212,8 @@ func compileMySQLJSON(c *sqldialect.Compiler, condition oro.Condition, start int
 }
 
 func compileMySQLCreateIndex(c *sqldialect.Compiler, table string, index oro.IndexSpec) ([]oro.CompiledSQL, error) {
-	columns := make([]string, 0, len(index.Fields))
-	for _, field := range index.Fields {
-		columns = append(columns, c.QuoteIdent(field))
-	}
 	if index.FullText {
-		return []oro.CompiledSQL{{SQL: "create fulltext index " + c.QuoteIdent(index.Name) + " on " + c.QuoteIdent(table) + " (" + strings.Join(columns, ", ") + ")"}}, nil
+		return []oro.CompiledSQL{{SQL: "create fulltext index " + c.QuoteIdent(index.Name) + " on " + c.QuoteIdent(table) + " (" + c.QuoteIdents(index.Fields) + ")"}}, nil
 	}
-	unique := ""
-	if index.Unique {
-		unique = "unique "
-	}
-	return []oro.CompiledSQL{{SQL: "create " + unique + "index " + c.QuoteIdent(index.Name) + " on " + c.QuoteIdent(table) + " (" + strings.Join(columns, ", ") + ")"}}, nil
+	return c.CompileStandardCreateIndex(table, index, false), nil
 }

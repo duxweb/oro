@@ -1,7 +1,6 @@
 package pgsql
 
 import (
-	"fmt"
 	"strings"
 	"unicode"
 
@@ -70,64 +69,26 @@ func (dialect) CompileSchema(change oro.SchemaChange) ([]oro.CompiledSQL, error)
 	return pgsqlCompiler.CompileSchema(change)
 }
 
+var pgsqlTypeMap = sqldialect.TypeMap{
+	StringDefault: "text",
+	Text:          "text",
+	Bool:          "boolean",
+	Int:           "integer",
+	Uint:          "integer",
+	Int64:         "bigint",
+	Uint64:        "bigint",
+	Decimal:       "numeric",
+	Float:         "real",
+	Double:        "double precision",
+	Binary:        "bytea",
+	JSON:          "jsonb",
+	UUID:          "uuid",
+	DateTime:      "timestamp",
+	Point:         "point",
+}
+
 func pgsqlDataType(column oro.ColumnSpec) (string, error) {
-	switch column.Type {
-	case "string":
-		if column.Size > 0 {
-			return fmt.Sprintf("varchar(%d)", column.Size), nil
-		}
-		return "text", nil
-	case "text":
-		return "text", nil
-	case "bool":
-		return "boolean", nil
-	case "int", "int32", "uint", "uint32":
-		return "integer", nil
-	case "uint64", "int64":
-		return "bigint", nil
-	case "decimal":
-		if column.Precision <= 0 {
-			return "numeric", nil
-		}
-		return fmt.Sprintf("numeric(%d,%d)", column.Precision, column.Scale), nil
-	case "float":
-		return "real", nil
-	case "double":
-		return "double precision", nil
-	case "binary":
-		return "bytea", nil
-	case "json", "string_array", "int_array":
-		return "jsonb", nil
-	case "uuid":
-		return "uuid", nil
-	case "time.Time":
-		return "timestamp", nil
-	case "date":
-		return "date", nil
-	case "time":
-		return "time", nil
-	case "enum", "email", "url", "ip", "mac", "phone", "slug", "color":
-		if column.Size > 0 {
-			return fmt.Sprintf("varchar(%d)", column.Size), nil
-		}
-		return "text", nil
-	case "point":
-		return "point", nil
-	default:
-		if strings.Contains(column.Type, "time.Time") {
-			return "timestamp", nil
-		}
-		if strings.Contains(column.Type, "Decimal") {
-			if column.Precision > 0 {
-				return fmt.Sprintf("numeric(%d,%d)", column.Precision, column.Scale), nil
-			}
-			return "numeric", nil
-		}
-		if strings.Contains(column.Type, "JSON") {
-			return "jsonb", nil
-		}
-		return "text", nil
-	}
+	return sqldialect.StandardDataType(column, pgsqlTypeMap)
 }
 
 func compilePgSQLFullText(c *sqldialect.Compiler, condition oro.Condition, start int) (string, []any, int, error) {
@@ -224,17 +185,9 @@ func needsPgArrayQuote(s string) bool {
 }
 
 func compilePgSQLCreateIndex(c *sqldialect.Compiler, table string, index oro.IndexSpec) ([]oro.CompiledSQL, error) {
-	columns := make([]string, 0, len(index.Fields))
-	for _, field := range index.Fields {
-		columns = append(columns, c.QuoteIdent(field))
-	}
 	if index.FullText {
 		expr := pgsqlFullTextVector(c, index.Fields)
 		return []oro.CompiledSQL{{SQL: "create index if not exists " + c.QuoteIdent(index.Name) + " on " + c.QuoteIdent(table) + " using gin (" + expr + ")"}}, nil
 	}
-	unique := ""
-	if index.Unique {
-		unique = "unique "
-	}
-	return []oro.CompiledSQL{{SQL: "create " + unique + "index if not exists " + c.QuoteIdent(index.Name) + " on " + c.QuoteIdent(table) + " (" + strings.Join(columns, ", ") + ")"}}, nil
+	return c.CompileStandardCreateIndex(table, index, true), nil
 }

@@ -1043,95 +1043,86 @@ func isSQLWhitespace(char rune) bool {
 	}
 }
 
-func updateRows(ctx context.Context, db *DB, spec WriteSpec) (int64, error) {
+func prepareWriteExtensions(ctx context.Context, db *DB, spec *WriteSpec, defaultOp string) error {
 	if spec.Operation == "" {
-		spec.Operation = "update"
+		spec.Operation = defaultOp
 	}
-	if err := applyWriteExtensions(ctx, db, &spec); err != nil {
-		return 0, err
+	if err := applyWriteExtensions(ctx, db, spec); err != nil {
+		return err
 	}
-	if err := applyConnectionExtensions(ctx, db, &spec.QuerySpec); err != nil {
-		return 0, err
-	}
-	if len(spec.Values) == 0 || len(spec.Values[0]) == 0 {
-		return 0, &Error{Op: "update", Kind: ErrInvalidArgument, Table: spec.Table}
-	}
-	if len(spec.Where) == 0 {
-		return 0, &Error{Op: "update", Kind: ErrUnsafeUpdate, Table: spec.Table}
-	}
+	return applyConnectionExtensions(ctx, db, &spec.QuerySpec)
+}
 
+func prepareWriteConnection(ctx context.Context, db *DB, spec *WriteSpec, defaultOp string) (*Connection, error) {
+	if err := prepareWriteExtensions(ctx, db, spec, defaultOp); err != nil {
+		return nil, err
+	}
 	conn, err := connectionForQuery(db, spec.Connection)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	tableNames(db).ApplyWrite(&spec)
-	compiled, err := compileUpdateSQL(db, conn, spec)
+	tableNames(db).ApplyWrite(spec)
+	return conn, nil
+}
+
+func prepareUpsertConnection(ctx context.Context, db *DB, spec *WriteSpec) (*Connection, error) {
+	conn, err := prepareWriteConnection(ctx, db, spec, "upsert")
+	if err != nil {
+		return nil, err
+	}
+	if !conn.Dialect.Capabilities().Upsert {
+		return nil, &Error{Op: "upsert", Kind: ErrUnsupported, Table: spec.Table}
+	}
+	return conn, nil
+}
+
+func execWriteCompiled(ctx context.Context, db *DB, conn *Connection, spec WriteSpec, compiled CompiledSQL, op string) (ExecResult, error) {
+	result, err := execCompiled(ctx, db, execForQueryRuntime(db, conn), spec.QuerySpec, compiled, op)
+	if err != nil {
+		return ExecResult{}, translateQueryError(conn, err)
+	}
+	return result, nil
+}
+
+func execWriteAffected(ctx context.Context, db *DB, conn *Connection, spec WriteSpec, op string, compile func(*DB, *Connection, WriteSpec) (CompiledSQL, error)) (int64, error) {
+	compiled, err := compile(db, conn, spec)
 	if err != nil {
 		return 0, err
 	}
-	result, err := execCompiled(ctx, db, execForQueryRuntime(db, conn), spec.QuerySpec, compiled, "update")
+	result, err := execWriteCompiled(ctx, db, conn, spec, compiled, op)
 	if err != nil {
-		return 0, translateQueryError(conn, err)
+		return 0, err
 	}
 	return result.RowsAffected, nil
 }
 
-func deleteRows(ctx context.Context, db *DB, spec WriteSpec) (int64, error) {
-	if spec.Operation == "" {
-		spec.Operation = "delete"
-	}
-	if err := applyWriteExtensions(ctx, db, &spec); err != nil {
-		return 0, err
-	}
-	if err := applyConnectionExtensions(ctx, db, &spec.QuerySpec); err != nil {
-		return 0, err
-	}
-	if len(spec.Where) == 0 {
-		return 0, &Error{Op: "delete", Kind: ErrUnsafeDelete, Table: spec.Table}
-	}
-
+func execWritePrepared(ctx context.Context, db *DB, spec WriteSpec, op string, compile func(*DB, *Connection, WriteSpec) (CompiledSQL, error)) (int64, error) {
 	conn, err := connectionForQuery(db, spec.Connection)
 	if err != nil {
 		return 0, err
 	}
 	tableNames(db).ApplyWrite(&spec)
-	compiled, err := compileDeleteSQL(db, conn, spec)
-	if err != nil {
-		return 0, err
-	}
-	result, err := execCompiled(ctx, db, execForQueryRuntime(db, conn), spec.QuerySpec, compiled, "delete")
-	if err != nil {
-		return 0, translateQueryError(conn, err)
-	}
-	return result.RowsAffected, nil
+	return execWriteAffected(ctx, db, conn, spec, op, compile)
 }
 
-func createRows(ctx context.Context, db *DB, spec WriteSpec) ([]Map, error) {
-	if spec.Operation == "" {
-		spec.Operation = "create"
-	}
-	if err := applyWriteExtensions(ctx, db, &spec); err != nil {
-		return nil, err
-	}
-	if err := applyConnectionExtensions(ctx, db, &spec.QuerySpec); err != nil {
-		return nil, err
-	}
-	conn, err := connectionForQuery(db, spec.Connection)
-	if err != nil {
-		return nil, err
-	}
-	tableNames(db).ApplyWrite(&spec)
+func execWriteReturning(
+	ctx context.Context,
+	db *DB,
+	conn *Connection,
+	spec WriteSpec,
+	op string,
+	compile func(*DB, *Connection, WriteSpec) (CompiledSQL, error),
+	fallback func(context.Context, *DB, *Connection, WriteSpec, CompiledSQL) ([]Map, error),
+) ([]Map, error) {
 	spec.Returning = conn.Dialect.Capabilities().Returning
-
-	compiled, err := compileInsertSQL(db, conn, spec)
+	compiled, err := compile(db, conn, spec)
 	if err != nil {
 		return nil, err
 	}
 	if !spec.Returning {
-		return createRowsWithoutReturning(ctx, db, conn, spec, compiled)
+		return fallback(ctx, db, conn, spec, compiled)
 	}
-
-	result, err := queryCompiled(ctx, db, execForQueryRuntime(db, conn), spec.QuerySpec, compiled, "create")
+	result, err := queryCompiled(ctx, db, execForQueryRuntime(db, conn), spec.QuerySpec, compiled, op)
 	if err != nil {
 		return nil, translateQueryError(conn, err)
 	}
@@ -1141,29 +1132,50 @@ func createRows(ctx context.Context, db *DB, spec WriteSpec) ([]Map, error) {
 	return result.Rows, nil
 }
 
-func createResultRows(ctx context.Context, db *DB, spec WriteSpec) (*CreateResult, error) {
-	if spec.Operation == "" {
-		spec.Operation = "create"
+func updateRows(ctx context.Context, db *DB, spec WriteSpec) (int64, error) {
+	if err := prepareWriteExtensions(ctx, db, &spec, "update"); err != nil {
+		return 0, err
 	}
-	if err := applyWriteExtensions(ctx, db, &spec); err != nil {
-		return nil, err
+	if len(spec.Values) == 0 || len(spec.Values[0]) == 0 {
+		return 0, &Error{Op: "update", Kind: ErrInvalidArgument, Table: spec.Table}
 	}
-	if err := applyConnectionExtensions(ctx, db, &spec.QuerySpec); err != nil {
-		return nil, err
+	if len(spec.Where) == 0 {
+		return 0, &Error{Op: "update", Kind: ErrUnsafeUpdate, Table: spec.Table}
 	}
-	conn, err := connectionForQuery(db, spec.Connection)
+	return execWritePrepared(ctx, db, spec, "update", compileUpdateSQL)
+}
+
+func deleteRows(ctx context.Context, db *DB, spec WriteSpec) (int64, error) {
+	if err := prepareWriteExtensions(ctx, db, &spec, "delete"); err != nil {
+		return 0, err
+	}
+	if len(spec.Where) == 0 {
+		return 0, &Error{Op: "delete", Kind: ErrUnsafeDelete, Table: spec.Table}
+	}
+	return execWritePrepared(ctx, db, spec, "delete", compileDeleteSQL)
+}
+
+func createRows(ctx context.Context, db *DB, spec WriteSpec) ([]Map, error) {
+	conn, err := prepareWriteConnection(ctx, db, &spec, "create")
 	if err != nil {
 		return nil, err
 	}
-	tableNames(db).ApplyWrite(&spec)
+	return execWriteReturning(ctx, db, conn, spec, "create", compileInsertSQL, createRowsWithoutReturning)
+}
+
+func createResultRows(ctx context.Context, db *DB, spec WriteSpec) (*CreateResult, error) {
+	conn, err := prepareWriteConnection(ctx, db, &spec, "create")
+	if err != nil {
+		return nil, err
+	}
 	spec.Returning = false
 	compiled, err := compileInsertSQL(db, conn, spec)
 	if err != nil {
 		return nil, err
 	}
-	result, err := execCompiled(ctx, db, execForQueryRuntime(db, conn), spec.QuerySpec, compiled, "create")
+	result, err := execWriteCompiled(ctx, db, conn, spec, compiled, "create")
 	if err != nil {
-		return nil, translateQueryError(conn, err)
+		return nil, err
 	}
 	primaryColumns, err := primaryColumns(ctx, conn, spec)
 	if err != nil || len(primaryColumns) != 1 {
@@ -1177,41 +1189,11 @@ func createResultRows(ctx context.Context, db *DB, spec WriteSpec) (*CreateResul
 }
 
 func upsertRows(ctx context.Context, db *DB, spec WriteSpec) ([]Map, error) {
-	if spec.Operation == "" {
-		spec.Operation = "upsert"
-	}
-	if err := applyWriteExtensions(ctx, db, &spec); err != nil {
-		return nil, err
-	}
-	if err := applyConnectionExtensions(ctx, db, &spec.QuerySpec); err != nil {
-		return nil, err
-	}
-	conn, err := connectionForQuery(db, spec.Connection)
+	conn, err := prepareUpsertConnection(ctx, db, &spec)
 	if err != nil {
 		return nil, err
 	}
-	tableNames(db).ApplyWrite(&spec)
-	if !conn.Dialect.Capabilities().Upsert {
-		return nil, &Error{Op: "upsert", Kind: ErrUnsupported, Table: spec.Table}
-	}
-	spec.Returning = conn.Dialect.Capabilities().Returning
-
-	compiled, err := compileUpsertSQL(db, conn, spec)
-	if err != nil {
-		return nil, err
-	}
-	if !spec.Returning {
-		return upsertRowsWithoutReturning(ctx, db, conn, spec, compiled)
-	}
-
-	result, err := queryCompiled(ctx, db, execForQueryRuntime(db, conn), spec.QuerySpec, compiled, "upsert")
-	if err != nil {
-		return nil, translateQueryError(conn, err)
-	}
-	if result == nil || result.Rows == nil {
-		return []Map{}, nil
-	}
-	return result.Rows, nil
+	return execWriteReturning(ctx, db, conn, spec, "upsert", compileUpsertSQL, upsertRowsWithoutReturning)
 }
 
 func upsertRowsWithoutReturning(ctx context.Context, db *DB, conn *Connection, spec WriteSpec, compiled CompiledSQL) ([]Map, error) {
@@ -1262,34 +1244,12 @@ func upsertRowsAffected(ctx context.Context, db *DB, spec WriteSpec) (int64, err
 	if len(spec.Values) == 0 {
 		return 0, nil
 	}
-	if spec.Operation == "" {
-		spec.Operation = "upsert"
-	}
-	if err := applyWriteExtensions(ctx, db, &spec); err != nil {
-		return 0, err
-	}
-	if err := applyConnectionExtensions(ctx, db, &spec.QuerySpec); err != nil {
-		return 0, err
-	}
-	conn, err := connectionForQuery(db, spec.Connection)
+	conn, err := prepareUpsertConnection(ctx, db, &spec)
 	if err != nil {
 		return 0, err
-	}
-	tableNames(db).ApplyWrite(&spec)
-	if !conn.Dialect.Capabilities().Upsert {
-		return 0, &Error{Op: "upsert", Kind: ErrUnsupported, Table: spec.Table}
 	}
 	spec.Returning = false
-
-	compiled, err := compileUpsertSQL(db, conn, spec)
-	if err != nil {
-		return 0, err
-	}
-	result, err := execCompiled(ctx, db, execForQueryRuntime(db, conn), spec.QuerySpec, compiled, "upsert")
-	if err != nil {
-		return 0, translateQueryError(conn, err)
-	}
-	return result.RowsAffected, nil
+	return execWriteAffected(ctx, db, conn, spec, "upsert", compileUpsertSQL)
 }
 
 func runTableWrite(ctx context.Context, db *DB, spec QuerySpec, fn func(*DB) error) error {
@@ -1616,7 +1576,7 @@ func schemaForModel[T any](db *DB) (*ModelSchema, error) {
 	return schema, nil
 }
 
-func modelQuerySpec[T any](ctx context.Context, query *ModelQuery[T]) (QuerySpec, *ModelSchema, error) {
+func modelBaseSpec[T any](ctx context.Context, query *ModelQuery[T], mode ApplyMode, selectHidden *[]string) (QuerySpec, *ModelSchema, error) {
 	schema, err := schemaForModel[T](query.db)
 	if err != nil {
 		return QuerySpec{}, nil, err
@@ -1632,33 +1592,54 @@ func modelQuerySpec[T any](ctx context.Context, query *ModelQuery[T]) (QuerySpec
 	if err := applyConnectionExtensions(ctx, query.db, &spec); err != nil {
 		return QuerySpec{}, nil, err
 	}
-	selectHidden := append([]string(nil), query.selectHidden...)
-	if err := applyModelApplies(ctx, query, ApplyRead, ApplyStageSpec, schema, &spec, nil, nil, &selectHidden); err != nil {
+	if err := applyModelApplies(ctx, query, mode, ApplyStageSpec, schema, &spec, nil, nil, selectHidden); err != nil {
 		return QuerySpec{}, nil, err
 	}
-	conditions, err := resolveRelationFilterConditions(ctx, query.db, schema, spec, spec.Where)
+	return spec, schema, nil
+}
+
+func finalizeModelSpec[T any](ctx context.Context, query *ModelQuery[T], schema *ModelSchema, spec *QuerySpec, read bool, selectHidden []string) error {
+	conditions, err := resolveRelationFilterConditions(ctx, query.db, schema, *spec, spec.Where)
 	if err != nil {
-		return QuerySpec{}, nil, err
+		return err
 	}
 	conditions, err = convertModelConditions(schema, conditions)
 	if err != nil {
-		return QuerySpec{}, nil, err
+		return err
 	}
 	spec.Where = conditions
-	if err := applyQueryExtensions(ctx, query.db, &spec); err != nil {
+	if err := applyQueryExtensions(ctx, query.db, spec); err != nil {
+		return err
+	}
+	if read {
+		if err := resolveModelRelationAggregates(ctx, query.db, schema, spec); err != nil {
+			return err
+		}
+	}
+	if err := convertModelSelects(schema, spec); err != nil {
+		return err
+	}
+	if read {
+		if err := applyModelSelectVisibility(query.db, schema, spec, selectHidden); err != nil {
+			return err
+		}
+	}
+	applySoftDeleteScope(schema, spec, query.softDeleteMode)
+	if read {
+		spec.finalized = true
+	}
+	return nil
+}
+
+func modelQuerySpec[T any](ctx context.Context, query *ModelQuery[T]) (QuerySpec, *ModelSchema, error) {
+	selectHidden := append([]string(nil), query.selectHidden...)
+	spec, schema, err := modelBaseSpec(ctx, query, ApplyRead, &selectHidden)
+	if err != nil {
 		return QuerySpec{}, nil, err
 	}
-	if err := resolveModelRelationAggregates(ctx, query.db, schema, &spec); err != nil {
+	if err := finalizeModelSpec(ctx, query, schema, &spec, true, selectHidden); err != nil {
 		return QuerySpec{}, nil, err
 	}
-	if err := convertModelSelects(schema, &spec); err != nil {
-		return QuerySpec{}, nil, err
-	}
-	if err := applyModelSelectVisibility(query.db, schema, &spec, selectHidden); err != nil {
-		return QuerySpec{}, nil, err
-	}
-	applySoftDeleteScope(schema, &spec, query.softDeleteMode)
-	spec.finalized = true
 	return spec, schema, nil
 }
 
@@ -1667,63 +1648,18 @@ func modelWriteSpec[T any](ctx context.Context, query *ModelQuery[T]) (QuerySpec
 }
 
 func modelWriteSpecMode[T any](ctx context.Context, query *ModelQuery[T], mode ApplyMode) (QuerySpec, *ModelSchema, error) {
-	schema, err := schemaForModel[T](query.db)
+	spec, schema, err := modelBaseSpec(ctx, query, mode, nil)
 	if err != nil {
 		return QuerySpec{}, nil, err
 	}
-	spec := cloneQuerySpec(query.spec)
-	spec.Table = schema.Table
-	spec.ModelName = schema.Name
-	spec.Model = schema
-	applyModelConnection(query.db, schema, &spec)
-	if err := applyShardConnection(ctx, query.db, schema, &spec, query.shard, query.allShards); err != nil {
+	if err := finalizeModelSpec(ctx, query, schema, &spec, false, nil); err != nil {
 		return QuerySpec{}, nil, err
 	}
-	if err := applyConnectionExtensions(ctx, query.db, &spec); err != nil {
-		return QuerySpec{}, nil, err
-	}
-	if err := applyModelApplies(ctx, query, mode, ApplyStageSpec, schema, &spec, nil, nil, nil); err != nil {
-		return QuerySpec{}, nil, err
-	}
-	conditions, err := resolveRelationFilterConditions(ctx, query.db, schema, spec, spec.Where)
-	if err != nil {
-		return QuerySpec{}, nil, err
-	}
-	conditions, err = convertModelConditions(schema, conditions)
-	if err != nil {
-		return QuerySpec{}, nil, err
-	}
-	spec.Where = conditions
-	if err := applyQueryExtensions(ctx, query.db, &spec); err != nil {
-		return QuerySpec{}, nil, err
-	}
-	if err := convertModelSelects(schema, &spec); err != nil {
-		return QuerySpec{}, nil, err
-	}
-	applySoftDeleteScope(schema, &spec, query.softDeleteMode)
 	return spec, schema, nil
 }
 
 func modelInsertSpec[T any](ctx context.Context, query *ModelQuery[T]) (QuerySpec, *ModelSchema, error) {
-	schema, err := schemaForModel[T](query.db)
-	if err != nil {
-		return QuerySpec{}, nil, err
-	}
-	spec := cloneQuerySpec(query.spec)
-	spec.Table = schema.Table
-	spec.ModelName = schema.Name
-	spec.Model = schema
-	applyModelConnection(query.db, schema, &spec)
-	if err := applyShardConnection(ctx, query.db, schema, &spec, query.shard, query.allShards); err != nil {
-		return QuerySpec{}, nil, err
-	}
-	if err := applyConnectionExtensions(ctx, query.db, &spec); err != nil {
-		return QuerySpec{}, nil, err
-	}
-	if err := applyModelApplies(ctx, query, ApplyInsert, ApplyStageSpec, schema, &spec, nil, nil, nil); err != nil {
-		return QuerySpec{}, nil, err
-	}
-	return spec, schema, nil
+	return modelBaseSpec(ctx, query, ApplyInsert, nil)
 }
 
 func applyModelConnection(db *DB, schema *ModelSchema, spec *QuerySpec) {
