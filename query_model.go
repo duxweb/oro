@@ -287,6 +287,7 @@ func (query *ModelQuery[T]) AllShards() *ModelQuery[T] {
 
 // First returns the first matching model or nil when no row is found.
 func (query *ModelQuery[T]) First(ctx context.Context) (*T, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards && len(query.spec.Order) == 0 {
 		return nil, &Error{Op: "first", Kind: ErrOrderRequired}
 	}
@@ -339,6 +340,7 @@ func (query *ModelQuery[T]) First(ctx context.Context) (*T, error) {
 
 // Get returns all matching models.
 func (query *ModelQuery[T]) Get(ctx context.Context) ([]*T, error) {
+	query = query.withContextDB(ctx)
 	spec, schema, err := modelQuerySpec(ctx, query)
 	if err != nil {
 		return nil, err
@@ -431,6 +433,7 @@ func queryModelAllShardRows(ctx context.Context, db *DB, spec QuerySpec) ([]Map,
 
 // Stream opens a streaming iterator for matching models.
 func (query *ModelQuery[T]) Stream(ctx context.Context) (Stream[*T], error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return nil, &Error{Op: "stream", Kind: ErrUnsupported}
 	}
@@ -462,6 +465,7 @@ func (query *ModelQuery[T]) Stream(ctx context.Context) (Stream[*T], error) {
 
 // Chunk iterates matching models in batches.
 func (query *ModelQuery[T]) Chunk(ctx context.Context, size int, fn func([]*T) error) error {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return &Error{Op: "chunk", Kind: ErrUnsupported}
 	}
@@ -535,6 +539,7 @@ func (query *ModelQuery[T]) Paginate(size int) *Paginator[*T] {
 
 // Create inserts one model and maps generated values back to it.
 func (query *ModelQuery[T]) Create(ctx context.Context, model *T, options ...WriteOption) (*T, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return nil, &Error{Op: "create", Kind: ErrShardRequired}
 	}
@@ -547,6 +552,7 @@ func (query *ModelQuery[T]) Create(ctx context.Context, model *T, options ...Wri
 
 // Upsert inserts or updates one model using a conflict option.
 func (query *ModelQuery[T]) Upsert(ctx context.Context, model *T, options ...WriteOption) (*T, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return nil, &Error{Op: "upsert", Kind: ErrShardRequired}
 	}
@@ -584,6 +590,7 @@ func (query *ModelQuery[T]) Upsert(ctx context.Context, model *T, options ...Wri
 // base query unless extra filters are intentional.
 // Both reads use the primary connection and bypass query result caching.
 func (query *ModelQuery[T]) FirstOrCreate(ctx context.Context, model *T, conflictFields ...string) (*T, bool, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return nil, false, &Error{Op: "first_or_create", Kind: ErrShardRequired}
 	}
@@ -713,6 +720,7 @@ func (query *ModelQuery[T]) modelFirstOrCreateLookup(schema *ModelSchema, model 
 
 // Update updates matching rows with explicit Map values.
 func (query *ModelQuery[T]) Update(ctx context.Context, values Map, options ...WriteOption) (int64, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return 0, &Error{Op: "update", Kind: ErrShardRequired}
 	}
@@ -736,6 +744,7 @@ func (query *ModelQuery[T]) Update(ctx context.Context, values Map, options ...W
 
 // Delete deletes matching rows or soft-deletes when a soft-delete field exists.
 func (query *ModelQuery[T]) Delete(ctx context.Context) (int64, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return 0, &Error{Op: "delete", Kind: ErrShardRequired}
 	}
@@ -755,6 +764,7 @@ func (query *ModelQuery[T]) Delete(ctx context.Context) (int64, error) {
 
 // ForceDelete permanently deletes matching rows.
 func (query *ModelQuery[T]) ForceDelete(ctx context.Context) (int64, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return 0, &Error{Op: "delete", Kind: ErrShardRequired}
 	}
@@ -772,6 +782,7 @@ func (query *ModelQuery[T]) ForceDelete(ctx context.Context) (int64, error) {
 
 // Restore clears the soft-delete field on matching rows.
 func (query *ModelQuery[T]) Restore(ctx context.Context) (int64, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return 0, &Error{Op: "restore", Kind: ErrShardRequired}
 	}
@@ -796,6 +807,7 @@ func (query *ModelQuery[T]) Restore(ctx context.Context) (int64, error) {
 
 // CreateMany inserts models in batches and returns generated primary IDs.
 func (query *ModelQuery[T]) CreateMany(ctx context.Context, models []*T, options ...WriteOption) (*CreateResult, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return nil, &Error{Op: "create", Kind: ErrShardRequired}
 	}
@@ -852,6 +864,7 @@ func (query *ModelQuery[T]) CreateMany(ctx context.Context, models []*T, options
 
 // CreateManyResult inserts models in batches and returns hydrated models.
 func (query *ModelQuery[T]) CreateManyResult(ctx context.Context, models []*T, options ...WriteOption) ([]*T, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return nil, &Error{Op: "create", Kind: ErrShardRequired}
 	}
@@ -1119,6 +1132,7 @@ func (query *ModelQuery[T]) canBatchCreate(models []*T) bool {
 
 // UpsertMany upserts models in multi-row batches and returns affected rows.
 func (query *ModelQuery[T]) UpsertMany(ctx context.Context, models []*T, options ...WriteOption) (int64, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return 0, &Error{Op: "upsert", Kind: ErrShardRequired}
 	}
@@ -1201,6 +1215,7 @@ func buildModelUpsertRows[T any](ctx context.Context, query *ModelQuery[T], spec
 
 // Find returns a model by primary key.
 func (query *ModelQuery[T]) Find(ctx context.Context, id any) (*T, error) {
+	query = query.withContextDB(ctx)
 	schema, err := schemaForModel[T](query.db)
 	if err != nil {
 		return nil, err
@@ -1217,6 +1232,7 @@ func (query *ModelQuery[T]) Find(ctx context.Context, id any) (*T, error) {
 
 // Count returns the number of matching rows or groups.
 func (query *ModelQuery[T]) Count(ctx context.Context) (int64, error) {
+	query = query.withContextDB(ctx)
 	spec, _, err := modelQuerySpec(ctx, query)
 	if err != nil {
 		return 0, err
@@ -1254,6 +1270,7 @@ func (query *ModelQuery[T]) Count(ctx context.Context) (int64, error) {
 
 // Exists reports whether the query has at least one matching row.
 func (query *ModelQuery[T]) Exists(ctx context.Context) (bool, error) {
+	query = query.withContextDB(ctx)
 	spec, _, err := modelQuerySpec(ctx, query)
 	if err != nil {
 		return false, err
@@ -1285,6 +1302,7 @@ func (query *ModelQuery[T]) Exists(ctx context.Context) (bool, error) {
 
 // Sum returns the decimal sum of field.
 func (query *ModelQuery[T]) Sum(ctx context.Context, field string) (Decimal, error) {
+	query = query.withContextDB(ctx)
 	spec, schema, err := aggregateModelSpec(ctx, query, field)
 	if err != nil {
 		return Decimal("0"), err
@@ -1294,6 +1312,7 @@ func (query *ModelQuery[T]) Sum(ctx context.Context, field string) (Decimal, err
 
 // Avg returns the decimal average of field.
 func (query *ModelQuery[T]) Avg(ctx context.Context, field string) (Decimal, error) {
+	query = query.withContextDB(ctx)
 	spec, schema, err := aggregateModelSpec(ctx, query, field)
 	if err != nil {
 		return Decimal("0"), err
@@ -1303,6 +1322,7 @@ func (query *ModelQuery[T]) Avg(ctx context.Context, field string) (Decimal, err
 
 // Min returns the nullable minimum value of field.
 func (query *ModelQuery[T]) Min[V any](ctx context.Context, field string) (Null[V], error) {
+	query = query.withContextDB(ctx)
 	spec, schema, err := aggregateModelSpec(ctx, query, field)
 	if err != nil {
 		return NullZero[V](), err
@@ -1312,6 +1332,7 @@ func (query *ModelQuery[T]) Min[V any](ctx context.Context, field string) (Null[
 
 // Max returns the nullable maximum value of field.
 func (query *ModelQuery[T]) Max[V any](ctx context.Context, field string) (Null[V], error) {
+	query = query.withContextDB(ctx)
 	spec, schema, err := aggregateModelSpec(ctx, query, field)
 	if err != nil {
 		return NullZero[V](), err

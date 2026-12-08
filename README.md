@@ -175,10 +175,10 @@ func main() {
 | Capability | Highlights |
 | :--- | :--- |
 | **Explicit Schema & Sync** | `Define(s *oro.SchemaBuilder)` for types, defaults, indexes, unique/fulltext, optimistic locks; non-destructive `db.Sync(ctx)` with schema snapshots. |
-| **Typed Queries & DTO Mapping** | `Where`, `WhereGroup`, `WhereWhen`, `OrderBy`, pagination; `First`/`Find` return `nil, nil` on miss; `MapTo[T]()` for table & raw SQL DTOs. |
+| **Typed Queries & DTO Mapping** | `Where`, `WhereGroup`, `WhereWhen`, `OrderBy`; `Paginate`, `SimplePaginate`, `CursorPaginate` (keyset cursors), Go `iter.Seq2` streaming (`ChunkSeq`, `ChunkByIDSeq`, `LazyByID`); `First`/`Find` return `nil, nil` on miss; `MapTo[T]()` for table & raw SQL DTOs. |
 | **Cycle-Free Relations** | Methods returning `oro.Relation` (`HasMany`, `HasOne`, `BelongsTo`, `ManyToMany`), eager `With`, `WhereHas`, `WithCount`, `WithExists`. |
-| **Explicit Writes & Transactions** | `Create`, `CreateMany`, `Update(ctx, oro.Map{...})`, `oro.Increment`/`Decrement`, `LockForUpdate`, retries, isolation levels, nested savepoints. |
-| **Multi-Driver & Extensions** | SQLite, MySQL, PostgreSQL; named connections, read replicas, table prefixes; first-party `tenant`, `sharding`, `softdelete`, `audit`, `metrics`, `logroll`. |
+| **Explicit Writes & Transactions** | `Create`, `CreateMany`, `Update(ctx, oro.Map{...})`, `oro.Increment`/`Decrement`, `LockForUpdate`, retries, isolation levels, nested savepoints, and `TransactionContext`/`WithTx` context propagation. |
+| **Multi-Driver & Extensions** | SQLite, MySQL, PostgreSQL; named connections, read replicas, table prefixes; first-party `tenant`, `sharding`, `softdelete`, `audit`, `encrypted` (AES-256-GCM + key rotation), `metrics`, `logroll`. |
 
 ### Comparison
 

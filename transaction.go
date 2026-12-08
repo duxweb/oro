@@ -81,7 +81,12 @@ func (db *DB) Transaction(ctx context.Context, fn func(tx *DB) error, opts ...Tx
 	if fn == nil {
 		return &Error{Op: "transaction", Kind: ErrInvalidArgument}
 	}
+	return db.runTransaction(ctx, func(_ context.Context, tx *DB) error {
+		return fn(tx)
+	}, opts...)
+}
 
+func (db *DB) runTransaction(ctx context.Context, fn func(txCtx context.Context, tx *DB) error, opts ...TxOption) error {
 	options := applyTxOptions(opts)
 	attempts := options.attempts
 	if attempts <= 0 {
@@ -118,7 +123,7 @@ func (db *DB) Transaction(ctx context.Context, fn func(tx *DB) error, opts ...Tx
 	return lastErr
 }
 
-func (db *DB) transactionOnce(ctx context.Context, fn func(tx *DB) error, sqlOptions sql.TxOptions) (err error) {
+func (db *DB) transactionOnce(ctx context.Context, fn func(txCtx context.Context, tx *DB) error, sqlOptions sql.TxOptions) (err error) {
 	txDB, err := db.Begin(ctx, txOptionsAsOption(sqlOptions))
 	if err != nil {
 		return err
@@ -136,7 +141,7 @@ func (db *DB) transactionOnce(ctx context.Context, fn func(tx *DB) error, sqlOpt
 		err = txDB.Commit(ctx)
 	}()
 
-	err = fn(txDB)
+	err = fn(ctx, txDB)
 	return err
 }
 

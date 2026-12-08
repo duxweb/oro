@@ -1256,7 +1256,7 @@ func upsertRowsAffected(ctx context.Context, db *DB, spec WriteSpec) (int64, err
 }
 
 func runTableWrite(ctx context.Context, db *DB, spec QuerySpec, fn func(*DB) error) error {
-	writeDB := withSpecConnection(db, spec)
+	writeDB := withSpecConnection(resolveContextDB(ctx, db), spec)
 	if writeDB == nil || writeDB.runtime == nil {
 		return &Error{Op: "write", Kind: ErrInvalidArgument}
 	}

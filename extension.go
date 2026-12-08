@@ -156,6 +156,22 @@ func hasWriteExtensions(db *DB) bool {
 	return false
 }
 
+type perRowWriteExtension interface {
+	TransformsWriteValues() bool
+}
+
+func hasPerRowWriteExtensions(db *DB) bool {
+	if db == nil || db.runtime == nil {
+		return false
+	}
+	for _, extension := range db.runtime.Config.Extensions {
+		if hook, ok := extension.(perRowWriteExtension); ok && hook.TransformsWriteValues() {
+			return true
+		}
+	}
+	return false
+}
+
 func extensionShardValues(ctx context.Context, db *DB) (Map, error) {
 	if db == nil || db.runtime == nil {
 		return nil, nil

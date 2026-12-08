@@ -175,10 +175,10 @@ func main() {
 | 能力 | 核心特性 |
 | :--- | :--- |
 | **显式 Schema 与自动同步** | `Define(s *oro.SchemaBuilder)` 定义字段、默认值、索引、唯一/全文索引与乐观锁；`db.Sync(ctx)` 基于快照做非破坏性同步。 |
-| **泛型查询与 DTO 映射** | `Where`、`WhereGroup`、`WhereWhen`、排序与分页；查无记录返回 `nil, nil`；`MapTo[T]()` 支持裸表与原生 SQL DTO 映射。 |
+| **泛型查询与 DTO 映射** | `Where`、`WhereGroup`、`WhereWhen`、排序；`Paginate`、`SimplePaginate`、`CursorPaginate`（游标分页）与 Go 原生 `iter.Seq2` 流式迭代（`ChunkSeq`、`ChunkByIDSeq`、`LazyByID`）；查无记录返回 `nil, nil`；`MapTo[T]()` 支持裸表与原生 SQL DTO 映射。 |
 | **无循环依赖关联** | 以返回 `oro.Relation` 的方法定义 `HasMany`/`HasOne`/`BelongsTo`/`ManyToMany`，支持 `With`、`WhereHas`、`WithCount`、`WithExists`。 |
-| **显式写入与事务** | `Create`、`CreateMany`、`Update(ctx, oro.Map{...})`、`oro.Increment`/`Decrement`、`LockForUpdate`、重试、隔离级别与嵌套保存点。 |
-| **多驱动与官方扩展** | 支持 SQLite、MySQL、PostgreSQL；命名连接、读写分离、表前缀；内置 `tenant`、`sharding`、`softdelete`、`audit`、`metrics`、`logroll`。 |
+| **显式写入与事务** | `Create`、`CreateMany`、`Update(ctx, oro.Map{...})`、`oro.Increment`/`Decrement`、`LockForUpdate`、重试、隔离级别、嵌套保存点与 `TransactionContext`/`WithTx` 上下文事务传播。 |
+| **多驱动与官方扩展** | 支持 SQLite、MySQL、PostgreSQL；命名连接、读写分离、表前缀；内置 `tenant`、`sharding`、`softdelete`、`audit`、`encrypted`（AES-256-GCM 字段加密与密钥轮换）、`metrics`、`logroll`。 |
 
 ### 与主流方案对比
 

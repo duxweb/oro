@@ -42,6 +42,9 @@ func (query *ModelQuery[T]) createManyBatchFast(ctx context.Context, spec QueryS
 	if err != nil || !ok {
 		return nil, ok, err
 	}
+	if hasPerRowWriteExtensions(query.db) {
+		return nil, false, nil
+	}
 	if hasWriteExtensions(query.db) {
 		probeSpec := WriteSpec{
 			QuerySpec: spec,

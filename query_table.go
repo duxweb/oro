@@ -217,6 +217,7 @@ func (query *TableQuery) AllShards(group string) *TableQuery {
 
 // First returns the first matching row or nil when no row is found.
 func (query *TableQuery) First(ctx context.Context) (Map, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		if len(query.spec.Order) == 0 {
 			return nil, &Error{Op: "first", Kind: ErrOrderRequired, Table: query.spec.Table, Field: query.spec.ShardGroup}
@@ -236,6 +237,7 @@ func (query *TableQuery) First(ctx context.Context) (Map, error) {
 
 // Get returns all matching rows as Map values.
 func (query *TableQuery) Get(ctx context.Context) ([]Map, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return queryAllShardRows(ctx, query)
 	}
@@ -248,6 +250,7 @@ func (query *TableQuery) Get(ctx context.Context) ([]Map, error) {
 
 // Stream opens a streaming iterator for matching rows.
 func (query *TableQuery) Stream(ctx context.Context) (Stream[Map], error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return nil, &Error{Op: "stream", Kind: ErrUnsupported, Table: query.spec.Table, Field: query.spec.ShardGroup}
 	}
@@ -264,6 +267,7 @@ func (query *TableQuery) Stream(ctx context.Context) (Stream[Map], error) {
 
 // Chunk iterates matching rows in batches.
 func (query *TableQuery) Chunk(ctx context.Context, size int, fn func([]Map) error) error {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return &Error{Op: "chunk", Kind: ErrUnsupported, Table: query.spec.Table, Field: query.spec.ShardGroup}
 	}
@@ -316,6 +320,7 @@ func (query *TableQuery) Paginate(size int) *Paginator[Map] {
 
 // Count returns the number of matching rows or groups.
 func (query *TableQuery) Count(ctx context.Context) (int64, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		rows, err := queryAllShardCounts(ctx, query)
 		if err != nil {
@@ -354,6 +359,7 @@ func (query *TableQuery) Count(ctx context.Context) (int64, error) {
 
 // Exists reports whether the query has at least one matching row.
 func (query *TableQuery) Exists(ctx context.Context) (bool, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		rows, err := queryAllShardExists(ctx, query)
 		if err != nil {
@@ -380,6 +386,7 @@ func (query *TableQuery) Exists(ctx context.Context) (bool, error) {
 
 // Sum returns the decimal sum of field.
 func (query *TableQuery) Sum(ctx context.Context, field string) (Decimal, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return Decimal("0"), &Error{Op: "aggregate", Kind: ErrUnsupported, Table: query.spec.Table, Field: query.spec.ShardGroup}
 	}
@@ -395,6 +402,7 @@ func (query *TableQuery) Sum(ctx context.Context, field string) (Decimal, error)
 
 // Avg returns the decimal average of field.
 func (query *TableQuery) Avg(ctx context.Context, field string) (Decimal, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return Decimal("0"), &Error{Op: "aggregate", Kind: ErrUnsupported, Table: query.spec.Table, Field: query.spec.ShardGroup}
 	}
@@ -410,6 +418,7 @@ func (query *TableQuery) Avg(ctx context.Context, field string) (Decimal, error)
 
 // Min returns the nullable minimum value of field.
 func (query *TableQuery) Min[T any](ctx context.Context, field string) (Null[T], error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return NullZero[T](), &Error{Op: "aggregate", Kind: ErrUnsupported, Table: query.spec.Table, Field: query.spec.ShardGroup}
 	}
@@ -425,6 +434,7 @@ func (query *TableQuery) Min[T any](ctx context.Context, field string) (Null[T],
 
 // Max returns the nullable maximum value of field.
 func (query *TableQuery) Max[T any](ctx context.Context, field string) (Null[T], error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return NullZero[T](), &Error{Op: "aggregate", Kind: ErrUnsupported, Table: query.spec.Table, Field: query.spec.ShardGroup}
 	}
@@ -440,6 +450,7 @@ func (query *TableQuery) Max[T any](ctx context.Context, field string) (Null[T],
 
 // Create inserts one row and returns generated values.
 func (query *TableQuery) Create(ctx context.Context, values Map, options ...WriteOption) (Map, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return nil, &Error{Op: "create", Kind: ErrShardRequired, Table: query.spec.Table, Field: query.spec.ShardGroup}
 	}
@@ -470,6 +481,7 @@ func (query *TableQuery) Create(ctx context.Context, values Map, options ...Writ
 
 // Upsert inserts or updates one row using a conflict option.
 func (query *TableQuery) Upsert(ctx context.Context, values Map, options ...WriteOption) (Map, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return nil, &Error{Op: "upsert", Kind: ErrShardRequired, Table: query.spec.Table, Field: query.spec.ShardGroup}
 	}
@@ -507,6 +519,7 @@ func (query *TableQuery) Upsert(ctx context.Context, values Map, options ...Writ
 // base query unless extra filters are intentional.
 // Both reads use the primary connection and bypass query result caching.
 func (query *TableQuery) FirstOrCreate(ctx context.Context, values Map, conflictColumns ...string) (Map, bool, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return nil, false, &Error{Op: "first_or_create", Kind: ErrShardRequired, Table: query.spec.Table, Field: query.spec.ShardGroup}
 	}
@@ -557,6 +570,7 @@ func (query *TableQuery) FirstOrCreate(ctx context.Context, values Map, conflict
 
 // CreateMany inserts rows in batches and returns generated primary IDs.
 func (query *TableQuery) CreateMany(ctx context.Context, values []Map, options ...WriteOption) (*CreateResult, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return nil, &Error{Op: "create", Kind: ErrShardRequired, Table: query.spec.Table, Field: query.spec.ShardGroup}
 	}
@@ -609,6 +623,7 @@ func (query *TableQuery) CreateMany(ctx context.Context, values []Map, options .
 
 // CreateManyResult inserts rows in batches and returns generated rows.
 func (query *TableQuery) CreateManyResult(ctx context.Context, values []Map, options ...WriteOption) ([]Map, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return nil, &Error{Op: "create", Kind: ErrShardRequired, Table: query.spec.Table, Field: query.spec.ShardGroup}
 	}
@@ -651,6 +666,7 @@ func (query *TableQuery) CreateManyResult(ctx context.Context, values []Map, opt
 
 // UpsertMany upserts rows in multi-row batches and returns affected rows.
 func (query *TableQuery) UpsertMany(ctx context.Context, values []Map, options ...WriteOption) (int64, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return 0, &Error{Op: "upsert", Kind: ErrShardRequired, Table: query.spec.Table, Field: query.spec.ShardGroup}
 	}
@@ -693,6 +709,7 @@ func (query *TableQuery) UpsertMany(ctx context.Context, values []Map, options .
 
 // Update updates matching rows with explicit Map values.
 func (query *TableQuery) Update(ctx context.Context, values Map, options ...WriteOption) (int64, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return 0, &Error{Op: "update", Kind: ErrShardRequired, Table: query.spec.Table, Field: query.spec.ShardGroup}
 	}
@@ -723,6 +740,7 @@ func (query *TableQuery) Update(ctx context.Context, values Map, options ...Writ
 
 // Delete deletes matching rows.
 func (query *TableQuery) Delete(ctx context.Context) (int64, error) {
+	query = query.withContextDB(ctx)
 	if query.allShards {
 		return 0, &Error{Op: "delete", Kind: ErrShardRequired, Table: query.spec.Table, Field: query.spec.ShardGroup}
 	}

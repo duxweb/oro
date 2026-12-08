@@ -405,6 +405,9 @@ func relationModelsWithConditions(ctx context.Context, db *DB, schema *ModelSche
 		if err != nil {
 			return nil, nil, err
 		}
+		if err := emitRelationAfterFind(ctx, db, schema, target); err != nil {
+			return nil, nil, err
+		}
 		items = append(items, loadedTargetModel{key: key, model: target})
 	}
 	return items, query.spec.With, nil
@@ -443,6 +446,7 @@ func queryRelationModelsDirect(ctx context.Context, db *DB, spec QuerySpec, sche
 	var chunk reflect.Value
 	chunkIdx := 0
 	results := make([]loadedTargetModel, 0, resultCapacity(spec.Limit))
+	emitAfterFind := hasEventHandlers(db, AfterFind)
 	for rows.Next() {
 		if !chunk.IsValid() || chunkIdx >= chunk.Len() {
 			chunk = reflect.MakeSlice(sliceType, chunkCap, chunkCap)
@@ -462,7 +466,13 @@ func queryRelationModelsDirect(ctx context.Context, db *DB, spec QuerySpec, sche
 		if key == nil {
 			continue
 		}
-		results = append(results, loadedTargetModel{key: key, model: addr.Interface()})
+		model := addr.Interface()
+		if emitAfterFind {
+			if err := emitRelationAfterFind(ctx, db, schema, model); err != nil {
+				return nil, err
+			}
+		}
+		results = append(results, loadedTargetModel{key: key, model: model})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, &Error{Op: "query", Kind: err, Cause: err}
@@ -700,6 +710,9 @@ func loadDynamicBelongsTo(ctx context.Context, db *DB, sourceSchema *ModelSchema
 			if err != nil {
 				return err
 			}
+			if err := emitRelationAfterFind(ctx, db, targetSchema, target); err != nil {
+				return err
+			}
 			targets = append(targets, target)
 			targetsByKey[dynamicRelationKey(typeName, key)] = target
 		}
@@ -795,6 +808,9 @@ func loadDynamicHasMany(ctx context.Context, db *DB, sourceSchema *ModelSchema, 
 		}
 		target, err := newMappedModel(db, targetSchema, row)
 		if err != nil {
+			return err
+		}
+		if err := emitRelationAfterFind(ctx, db, targetSchema, target); err != nil {
 			return err
 		}
 		targets = append(targets, target)
@@ -958,6 +974,14 @@ func newMappedModel(db *DB, schema *ModelSchema, row Map) (any, error) {
 		return nil, err
 	}
 	return value, nil
+}
+
+func emitRelationAfterFind(ctx context.Context, db *DB, schema *ModelSchema, model any) error {
+	if !hasEventHandlers(db, AfterFind) || model == nil || schema == nil {
+		return nil
+	}
+	event := modelEvent(db, schema, model, "find").withName(AfterFind)
+	return emitEvent(ctx, db, event)
 }
 
 func modelFieldValues(models []any, field string) ([]any, error) {
