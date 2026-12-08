@@ -1,0 +1,43 @@
+name: Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      benchtime:
+        description: "Duration per benchmark iteration (e.g. 500ms, 1s)"
+        required: false
+        default: "500ms"
+      count:
+        description: "Number of benchmark runs"
+        required: false
+        default: "3"
+
+jobs:
+  ormbench-sqlite:
+    name: Oro vs GORM / XORM / Bun (SQLite)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: benchmarks/ormbench/go.sum
+
+      - name: Run ORM Benchmarks (fair mattn/go-sqlite3)
+        working-directory: benchmarks/ormbench
+        env:
+          CGO_ENABLED: "1"
+          ORO_BENCH_DRIVER: sqlite
+          ORO_BENCH_SQLITE_DRIVER: mattn
+        run: |
+          go test -bench=. -benchmem -run '^$' \
+            -benchtime="${{ inputs.benchtime || '500ms' }}" \
+            -count="${{ inputs.count || '3' }}" \
+            -timeout=0 | tee ormbench-results.txt
+
+      - name: Upload benchmark log
+        uses: actions/upload-artifact@v4
+        with:
+          name: ormbench-sqlite-results
+          path: benchmarks/ormbench/ormbench-results.txt

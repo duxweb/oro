@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 480" role="img" aria-labelledby="oro-arch-title">
+  <title id="oro-arch-title">Oro Two-Layer AST Pipeline Architecture</title>
+  <rect x="0" y="0" width="1200" height="480" rx="16" fill="#111318" />
+  <rect x="1" y="1" width="1198" height="478" rx="15" fill="none" stroke="#2D3340" stroke-width="2" />
+
+  <text x="48" y="52" fill="#F4F4F5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="26" font-weight="700">Oro Two-Layer AST Pipeline Architecture</text>
+  <text x="48" y="82" fill="#A1A1AA" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18">Clone-on-write DB sessions compile typed queries through a dialect-neutral AST before touching database/sql.</text>
+
+  <!-- Row 1: Public Surface -->
+  <rect x="48" y="106" width="1104" height="82" rx="12" fill="#1A1D24" stroke="#EAB308" stroke-width="2" />
+  <rect x="48" y="106" width="196" height="82" rx="12" fill="#422006" />
+  <text x="70" y="142" fill="#FACC15" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="700">Public Surface</text>
+  <text x="70" y="168" fill="#FDE047" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18">3 Entrypoints</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="600">
+    <rect x="264" y="122" width="276" height="50" rx="8" fill="#111318" stroke="#EAB308" stroke-width="1.5" />
+    <text x="284" y="153" fill="#F4F4F5">db.Use[T]() · Models</text>
+
+    <rect x="558" y="122" width="286" height="50" rx="8" fill="#111318" stroke="#EAB308" stroke-width="1.5" />
+    <text x="578" y="153" fill="#F4F4F5">db.Table() · MapTo[T]</text>
+
+    <rect x="862" y="122" width="270" height="50" rx="8" fill="#111318" stroke="#EAB308" stroke-width="1.5" />
+    <text x="882" y="153" fill="#F4F4F5">db.Raw() · TableName</text>
+  </g>
+
+  <!-- Row 2: Planning & AST -->
+  <rect x="48" y="206" width="1104" height="84" rx="12" fill="#1A1D24" stroke="#38BDF8" stroke-width="2" />
+  <rect x="48" y="206" width="196" height="84" rx="12" fill="#082F49" />
+  <text x="70" y="242" fill="#38BDF8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="700">Core Pipeline</text>
+  <text x="70" y="268" fill="#7DD3FC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18">Zero Codegen</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="600">
+    <rect x="264" y="223" width="212" height="50" rx="8" fill="#111318" stroke="#38BDF8" stroke-width="1.5" />
+    <text x="284" y="254" fill="#F4F4F5">Query / WriteSpec</text>
+
+    <text x="486" y="254" fill="#38BDF8" font-size="22">-&gt;</text>
+
+    <rect x="518" y="223" width="150" height="50" rx="8" fill="#111318" stroke="#38BDF8" stroke-width="1.5" />
+    <text x="546" y="254" fill="#F4F4F5">Planner</text>
+
+    <text x="678" y="254" fill="#38BDF8" font-size="22">-&gt;</text>
+
+    <rect x="710" y="223" width="184" height="50" rx="8" fill="#111318" stroke="#38BDF8" stroke-width="1.5" />
+    <text x="732" y="254" fill="#F4F4F5">Dialect AST</text>
+
+    <text x="904" y="254" fill="#38BDF8" font-size="22">-&gt;</text>
+
+    <rect x="936" y="223" width="196" height="50" rx="8" fill="#111318" stroke="#38BDF8" stroke-width="1.5" />
+    <text x="960" y="254" fill="#F4F4F5">sqlExecutor</text>
+  </g>
+
+  <!-- Row 3: Extensions -->
+  <rect x="48" y="308" width="1104" height="68" rx="12" fill="#1A1D24" stroke="#2D3340" stroke-width="1.5" />
+  <rect x="48" y="308" width="196" height="68" rx="12" fill="#27272A" />
+  <text x="70" y="348" fill="#E4E4E7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="700">Extensions</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="600" fill="#D4D4D8">
+    <rect x="264" y="321" width="116" height="42" rx="8" fill="#111318" stroke="#2D3340" />
+    <text x="286" y="348">tenant</text>
+
+    <rect x="394" y="321" width="136" height="42" rx="8" fill="#111318" stroke="#2D3340" />
+    <text x="416" y="348">sharding</text>
+
+    <rect x="544" y="321" width="154" height="42" rx="8" fill="#111318" stroke="#2D3340" />
+    <text x="564" y="348">softdelete</text>
+
+    <rect x="712" y="321" width="110" height="42" rx="8" fill="#111318" stroke="#2D3340" />
+    <text x="738" y="348">audit</text>
+
+    <rect x="836" y="321" width="132" height="42" rx="8" fill="#111318" stroke="#2D3340" />
+    <text x="860" y="348">metrics</text>
+
+    <rect x="982" y="321" width="150" height="42" rx="8" fill="#111318" stroke="#2D3340" />
+    <text x="1008" y="348">logroll</text>
+  </g>
+
+  <!-- Row 4: Drivers -->
+  <rect x="48" y="394" width="1104" height="64" rx="12" fill="#1A1D24" stroke="#2D3340" stroke-width="1.5" />
+  <rect x="48" y="394" width="196" height="64" rx="12" fill="#1E293B" />
+  <text x="70" y="432" fill="#F4F4F5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="700">SQL Drivers</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="600" fill="#E4E4E7">
+    <rect x="264" y="406" width="276" height="40" rx="8" fill="#111318" stroke="#38BDF8" stroke-width="1.5" />
+    <text x="284" y="432">driver/sqlite (mattn/modernc)</text>
+
+    <rect x="558" y="406" width="276" height="40" rx="8" fill="#111318" stroke="#38BDF8" stroke-width="1.5" />
+    <text x="580" y="432">driver/mysql (go-sql-driver)</text>
+
+    <rect x="852" y="406" width="280" height="40" rx="8" fill="#111318" stroke="#38BDF8" stroke-width="1.5" />
+    <text x="886" y="432">driver/pgsql (pgx/v5)</text>
+  </g>
+</svg>

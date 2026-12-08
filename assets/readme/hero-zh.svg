@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 400" role="img" aria-labelledby="oro-hero-zh-title">
+  <title id="oro-hero-zh-title">Oro — 面向 Go 的泛型优先 ORM</title>
+  <defs>
+    <linearGradient id="oro-zh-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#111318" />
+      <stop offset="60%" stop-color="#151922" />
+      <stop offset="100%" stop-color="#0D0F14" />
+    </linearGradient>
+    <linearGradient id="oro-zh-gold" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#EAB308" />
+      <stop offset="100%" stop-color="#FACC15" />
+    </linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="400" rx="16" fill="url(#oro-zh-bg)" />
+  <rect x="1" y="1" width="1198" height="398" rx="15" fill="none" stroke="#2D3340" stroke-width="2" />
+
+  <rect x="64" y="52" width="296" height="36" rx="18" fill="#1A1D24" stroke="#EAB308" stroke-width="1.5" />
+  <circle cx="88" cy="70" r="6" fill="#EAB308" />
+  <text x="106" y="77" fill="#FACC15" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="600">GO 1.27+ 泛型优先 ORM</text>
+
+  <text x="64" y="168" fill="#F4F4F5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="72" font-weight="800" letter-spacing="-1.5">Oro</text>
+  <rect x="64" y="186" width="116" height="5" rx="2.5" fill="url(#oro-zh-gold)" />
+
+  <text x="64" y="236" fill="#E4E4E7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="24" font-weight="600">类型化 SQL 与清晰结构隔离的 Go ORM</text>
+  <text x="64" y="272" fill="#A1A1AA" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="20">无代码生成、无重度结构体标签 DSL、无循环依赖。</text>
+  <text x="64" y="300" fill="#A1A1AA" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="20">显式 Schema 定义、方法式关联加载与多驱动自动同步。</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="600">
+    <rect x="64" y="326" width="186" height="36" rx="8" fill="#1A1D24" stroke="#2D3340" stroke-width="1.5" />
+    <text x="80" y="350" fill="#FACC15">4.99µs</text>
+    <text x="158" y="350" fill="#D4D4D8">点查</text>
+
+    <rect x="264" y="326" width="186" height="36" rx="8" fill="#1A1D24" stroke="#2D3340" stroke-width="1.5" />
+    <text x="280" y="350" fill="#38BDF8">3.65µs</text>
+    <text x="358" y="350" fill="#D4D4D8">删除</text>
+
+    <rect x="464" y="326" width="198" height="36" rx="8" fill="#1A1D24" stroke="#2D3340" stroke-width="1.5" />
+    <text x="480" y="350" fill="#FACC15">1,626</text>
+    <text x="546" y="350" fill="#D4D4D8">预加载分配</text>
+  </g>
+
+  <rect x="708" y="50" width="432" height="84" rx="12" fill="#1A1D24" stroke="#EAB308" stroke-width="2" />
+  <rect x="708" y="50" width="10" height="84" rx="5" fill="#EAB308" />
+  <text x="736" y="82" fill="#FACC15" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="20" font-weight="700">第一层 · 泛型查询入口</text>
+  <text x="736" y="114" fill="#E4E4E7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18">db.Use[T]() · db.Table() · db.Raw()</text>
+
+  <line x1="924" y1="134" x2="924" y2="164" stroke="#EAB308" stroke-width="2.5" />
+  <polygon points="916,158 932,158 924,170" fill="#EAB308" />
+
+  <rect x="708" y="172" width="432" height="84" rx="12" fill="#1A1D24" stroke="#38BDF8" stroke-width="2" />
+  <rect x="708" y="172" width="10" height="84" rx="5" fill="#38BDF8" />
+  <text x="736" y="204" fill="#38BDF8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="20" font-weight="700">第二层 · 计划器与方言 AST</text>
+  <text x="736" y="236" fill="#E4E4E7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18">QuerySpec -&gt; AST -&gt; 参数化 SQL</text>
+
+  <line x1="924" y1="256" x2="924" y2="286" stroke="#38BDF8" stroke-width="2.5" />
+  <polygon points="916,280 932,280 924,292" fill="#38BDF8" />
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="700">
+    <rect x="708" y="294" width="134" height="58" rx="10" fill="#1A1D24" stroke="#2D3340" stroke-width="2" />
+    <text x="742" y="329" fill="#F4F4F5">SQLite</text>
+
+    <rect x="857" y="294" width="134" height="58" rx="10" fill="#1A1D24" stroke="#2D3340" stroke-width="2" />
+    <text x="894" y="329" fill="#F4F4F5">MySQL</text>
+
+    <rect x="1006" y="294" width="134" height="58" rx="10" fill="#1A1D24" stroke="#2D3340" stroke-width="2" />
+    <text x="1032" y="329" fill="#F4F4F5">Postgres</text>
+  </g>
+</svg>
