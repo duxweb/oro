@@ -199,5 +199,6 @@ func main() {
 - AI/LLM 索引：<https://duxweb.github.io/oro/llms.txt>
 - 示例代码：[`examples/`](examples/)
 - 性能基准：[`benchmarks/ormbench/`](benchmarks/ormbench/)
+- AI Agent Skill：`npx skills add duxweb/oro`
 
 Oro 使用 MIT 许可证发布，见 [`LICENSE`](LICENSE)。

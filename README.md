@@ -199,5 +199,6 @@ func main() {
 - AI/LLM index: <https://duxweb.github.io/oro/llms.txt>
 - Examples: [`examples/`](examples/)
 - Benchmarks: [`benchmarks/ormbench/`](benchmarks/ormbench/)
+- AI Agent Skill: `npx skills add duxweb/oro`
 
 Oro is released under the MIT License. See [`LICENSE`](LICENSE).
