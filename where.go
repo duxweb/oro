@@ -236,6 +236,51 @@ func isNotNullCondition(field string) Condition {
 	return Condition{Field: field, Op: "is not null"}
 }
 
+// AppendScopedConditions appends system-enforced scope predicates (such as
+// tenant, soft-delete, or optimistic-lock constraints) to where while
+// preserving operator precedence. When existing conditions contain an OR or raw
+// SQL predicate, they are wrapped in a parenthesized group first so the scope
+// predicates apply to the entire user predicate.
+func AppendScopedConditions(where []Condition, scoped ...Condition) []Condition {
+	if len(scoped) == 0 {
+		return where
+	}
+	if len(where) == 0 {
+		out := make([]Condition, 0, len(scoped))
+		for _, cond := range scoped {
+			out = append(out, withBool("and", cond))
+		}
+		return out
+	}
+	needsWrap := false
+	for index, cond := range where {
+		if index > 0 && strings.EqualFold(strings.TrimSpace(cond.Bool), "or") {
+			needsWrap = true
+			break
+		}
+		if strings.EqualFold(strings.TrimSpace(cond.Op), "raw") {
+			needsWrap = true
+			break
+		}
+	}
+	var out []Condition
+	if needsWrap {
+		out = make([]Condition, 0, 1+len(scoped))
+		out = append(out, Condition{
+			Bool:       "and",
+			Op:         "group",
+			Conditions: append([]Condition(nil), where...),
+		})
+	} else {
+		out = make([]Condition, 0, len(where)+len(scoped))
+		out = append(out, where...)
+	}
+	for _, cond := range scoped {
+		out = append(out, withBool("and", cond))
+	}
+	return out
+}
+
 type WhereBuilder struct {
 	conditions []Condition
 	err        error

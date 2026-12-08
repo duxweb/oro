@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/duxweb/oro/internal/fifocache"
 	"github.com/duxweb/oro/internal/queryutil"
@@ -341,7 +342,11 @@ func simpleConditionArgs(dialect string, condition Condition) ([]any, string, bo
 		if _, ok := condition.Value.(*SourceAST); ok {
 			return nil, "", false
 		}
-		return []any{condition.Value}, condition.Field + "|" + condition.Op, true
+		shape := condition.Field + "|" + condition.Op
+		if condition.Escape != "" {
+			shape += "|esc:" + condition.Escape
+		}
+		return []any{condition.Value}, shape, true
 	}
 }
 
@@ -386,9 +391,30 @@ func simpleJSONPath(dialect string, parts []string) string {
 		if len(parts) == 0 {
 			return "{}"
 		}
-		return "{" + strings.Join(parts, ",") + "}"
+		escaped := make([]string, len(parts))
+		for i, part := range parts {
+			if needsPgArrayQuote(part) {
+				r := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+				escaped[i] = `"` + r.Replace(part) + `"`
+			} else {
+				escaped[i] = part
+			}
+		}
+		return "{" + strings.Join(escaped, ",") + "}"
 	}
 	return queryutil.JSONPath(parts)
+}
+
+func needsPgArrayQuote(s string) bool {
+	if s == "" || strings.EqualFold(s, "null") {
+		return true
+	}
+	for _, r := range s {
+		if r == ',' || r == '{' || r == '}' || r == '"' || r == '\\' || unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func sortedSQLMapKeys(values Map) []string {

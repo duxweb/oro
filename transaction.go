@@ -150,7 +150,12 @@ func (db *DB) Begin(ctx context.Context, opts ...TxOption) (*DB, error) {
 		return db.beginNested(ctx)
 	}
 
-	conn, err := connectionForQuery(db, db.session.connection)
+	spec := QuerySpec{Connection: db.session.connection}
+	if err := applyConnectionExtensions(ctx, db, &spec); err != nil {
+		return nil, err
+	}
+
+	conn, err := connectionForQuery(db, spec.Connection)
 	if err != nil {
 		return nil, err
 	}

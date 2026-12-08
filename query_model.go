@@ -864,7 +864,9 @@ func (query *ModelQuery[T]) ForceDelete(ctx context.Context) (int64, error) {
 	if len(query.spec.Where) == 0 {
 		return 0, &Error{Op: "delete", Kind: ErrUnsafeDelete}
 	}
-	spec, schema, err := modelWriteSpecMode(ctx, query, ApplyDelete)
+	forceQuery := *query
+	forceQuery.softDeleteMode = softDeleteWith
+	spec, schema, err := modelWriteSpecMode(ctx, &forceQuery, ApplyDelete)
 	if err != nil {
 		return 0, err
 	}
@@ -889,7 +891,7 @@ func (query *ModelQuery[T]) Restore(ctx context.Context) (int64, error) {
 	}
 
 	spec.Where = withoutSoftDeleteConditions(spec.Where, field.Column)
-	spec.Where = append(spec.Where, isNotNullCondition(field.Column))
+	spec.Where = AppendScopedConditions(spec.Where, isNotNullCondition(field.Column))
 	values := Map{field.Name: nil}
 	return query.restoreInTransaction(ctx, spec, schema, values)
 }

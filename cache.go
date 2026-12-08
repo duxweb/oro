@@ -157,12 +157,19 @@ func decodeCachedRows(value []byte) ([]Map, error) {
 }
 
 func cacheKey(ctx context.Context, db *DB, spec QuerySpec, compiled CompiledSQL) (string, error) {
-	if spec.Cache.Key != "" {
-		return spec.Cache.Key, nil
-	}
 	extensionValues, err := extensionCacheKeyValues(ctx, db)
 	if err != nil {
 		return "", &Error{Op: "cache", Kind: ErrInvalidArgument, Cause: err}
+	}
+	if spec.Cache.Key != "" {
+		if len(extensionValues) == 0 {
+			return spec.Cache.Key, nil
+		}
+		extKey, err := cacheutil.Key(extensionValues)
+		if err != nil {
+			return "", &Error{Op: "cache", Kind: ErrInvalidArgument, Cause: err}
+		}
+		return spec.Cache.Key + ":" + extKey, nil
 	}
 	key, err := cacheutil.Key(Map{
 		"connection": spec.Connection,

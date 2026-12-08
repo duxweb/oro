@@ -271,7 +271,7 @@ func relationRowsWithConditions(ctx context.Context, db *DB, schema *ModelSchema
 	if err := applyConnectionExtensions(ctx, db, &query.spec); err != nil {
 		return nil, nil, err
 	}
-	query.spec.Where = append(append([]Condition(nil), conditions...), query.spec.Where...)
+	query.spec.Where = AppendScopedConditions(query.spec.Where, conditions...)
 	applySoftDeleteScope(schema, &query.spec, query.softDeleteMode)
 	if err := applyQueryExtensions(ctx, db, &query.spec); err != nil {
 		return nil, nil, err
@@ -540,11 +540,14 @@ func loadManyToMany(ctx context.Context, db *DB, sourceSchema *ModelSchema, mode
 		return nil
 	}
 
+	throughModel := SchemaForTable(db, relation.Through)
 	throughSpec := QuerySpec{
 		Connection: db.session.connection,
 		Table:      relation.Through,
-		ModelName:  sourceSchema.Name,
-		Model:      sourceSchema,
+		Model:      throughModel,
+	}
+	if throughModel != nil {
+		throughSpec.ModelName = throughModel.Name
 	}
 	if relation.Kind == RelationDynamicManyToMany {
 		throughSpec.Where = append(throughSpec.Where, Condition{

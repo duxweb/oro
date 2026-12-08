@@ -500,6 +500,12 @@ func fieldTypeByIndex(schema *ModelSchema, index []int) reflect.Type {
 
 func assignScannedModelValue(dest reflect.Value, value any, mapper modelColumnMapper, loc *time.Location) error {
 	if value == nil {
+		if isNullStruct(dest.Type()) {
+			return assignNullValue(dest, nil, loc)
+		}
+		if scanner, ok := scannerFor(dest); ok {
+			return scanner.Scan(nil)
+		}
 		if dest.Kind() == reflect.Pointer || dest.Kind() == reflect.Interface || dest.Kind() == reflect.Slice || dest.Kind() == reflect.Map {
 			dest.Set(reflect.Zero(dest.Type()))
 		}

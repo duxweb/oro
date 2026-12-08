@@ -742,6 +742,13 @@ func compileQuerySource(ctx context.Context, db *DB, query any) (SourceAST, erro
 		if err != nil {
 			return SourceAST{}, err
 		}
+		queryDB := typedQuery.db
+		if queryDB == nil {
+			queryDB = db
+		}
+		if err := finalizeReadSpec(ctx, queryDB, &spec); err != nil {
+			return SourceAST{}, err
+		}
 		if err := resolveQuerySources(ctx, db, &spec); err != nil {
 			return SourceAST{}, err
 		}
@@ -1871,9 +1878,9 @@ func applySoftDeleteScope(schema *ModelSchema, spec *QuerySpec, mode softDeleteM
 	field := softDeleteField.Column
 	switch mode {
 	case softDeleteDefault:
-		spec.Where = append(spec.Where, isNullCondition(field))
+		spec.Where = AppendScopedConditions(spec.Where, isNullCondition(field))
 	case softDeleteOnly:
-		spec.Where = append(spec.Where, isNotNullCondition(field))
+		spec.Where = AppendScopedConditions(spec.Where, isNotNullCondition(field))
 	}
 }
 
@@ -1922,9 +1929,9 @@ func applyQualifiedSoftDeleteScope(schema *ModelSchema, spec *QuerySpec, qualifi
 	}
 	switch mode {
 	case softDeleteDefault:
-		spec.Where = append(spec.Where, isNullCondition(field))
+		spec.Where = AppendScopedConditions(spec.Where, isNullCondition(field))
 	case softDeleteOnly:
-		spec.Where = append(spec.Where, isNotNullCondition(field))
+		spec.Where = AppendScopedConditions(spec.Where, isNotNullCondition(field))
 	}
 }
 
@@ -2292,7 +2299,7 @@ func applyOptimisticLock(schema *ModelSchema, spec *QuerySpec, values Map, optio
 	if _, ok := values[field.Column]; ok {
 		return &Error{Op: "update", Kind: ErrInvalidArgument, Model: schema.Name, Table: schema.Table, Field: field.Name}
 	}
-	spec.Where = append(spec.Where, Condition{Field: field.Column, Op: "=", Value: options.version.Value})
+	spec.Where = AppendScopedConditions(spec.Where, Condition{Field: field.Column, Op: "=", Value: options.version.Value})
 	values[field.Column] = Increment(1)
 	return nil
 }

@@ -154,6 +154,22 @@ func (extension extension) ApplyQuery(ctx context.Context, db *oro.DB, spec *oro
 	if !ok {
 		return &oro.Error{Op: "tenant", Kind: oro.ErrTenantRequired, Model: model.Name}
 	}
+	qualifier := ""
+	if len(spec.Joins) > 0 {
+		switch {
+		case spec.Alias != "":
+			qualifier = spec.Alias
+		case spec.From.Alias != "":
+			qualifier = spec.From.Alias
+		case spec.Table != "":
+			qualifier = spec.Table
+		case spec.From.Table != "":
+			qualifier = spec.From.Table
+		case model.Table != "":
+			qualifier = model.Table
+		}
+	}
+	scoped := make([]oro.Condition, 0, len(fields))
 	for _, fieldName := range fields {
 		field, ok := model.FieldByGo[fieldName]
 		if !ok {
@@ -163,8 +179,13 @@ func (extension extension) ApplyQuery(ctx context.Context, db *oro.DB, spec *oro
 		if !ok {
 			return &oro.Error{Op: "tenant", Kind: oro.ErrTenantRequired, Model: model.Name, Field: fieldName}
 		}
-		spec.Where = append(spec.Where, oro.Condition{Field: field.Column, Op: "=", Value: value})
+		column := field.Column
+		if qualifier != "" {
+			column = qualifier + "." + column
+		}
+		scoped = append(scoped, oro.Condition{Field: column, Op: "=", Value: value})
 	}
+	spec.Where = oro.AppendScopedConditions(spec.Where, scoped...)
 	return nil
 }
 

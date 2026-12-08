@@ -810,6 +810,7 @@ func (query *TableQuery) Update(ctx context.Context, values Map, options ...Writ
 	if err := applyQueryExtensions(ctx, query.db, &spec); err != nil {
 		return 0, err
 	}
+	applyTableSoftDeleteScope(query.db, &spec)
 	return updateRows(ctx, query.db, WriteSpec{
 		QuerySpec: spec,
 		Values:    []Map{filtered},
@@ -831,6 +832,7 @@ func (query *TableQuery) Delete(ctx context.Context) (int64, error) {
 	if err := applyQueryExtensions(ctx, query.db, &spec); err != nil {
 		return 0, err
 	}
+	applyTableSoftDeleteScope(query.db, &spec)
 	return deleteRows(ctx, query.db, WriteSpec{QuerySpec: spec})
 }
 

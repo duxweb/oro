@@ -148,6 +148,9 @@ func (db *DB) SchemaOf(model Definer) (*ModelSchema, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := attachModelRelations(model, schema); err != nil {
+		return nil, err
+	}
 	if db.runtime.Registry != nil {
 		db.runtime.Registry.Register(schema, model)
 	}
@@ -195,11 +198,16 @@ func (db *DB) Register(models ...Definer) error {
 				return err
 			}
 		}
-		db.runtime.Registry.Register(schema, model)
+		if err := attachModelRelations(model, schema); err != nil {
+			return err
+		}
 		parsed = append(parsed, schema)
 	}
 	for index, model := range models {
-		if err := registerModelRelations(db.runtime.Registry, model, parsed[index]); err != nil {
+		db.runtime.Registry.Register(parsed[index], model)
+	}
+	for _, schema := range parsed {
+		if err := validateSchemaRelations(db.runtime.Registry, schema); err != nil {
 			return err
 		}
 	}

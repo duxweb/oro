@@ -408,7 +408,7 @@ func TestCompileSelectFullText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `select "id", ts_rank(to_tsvector(coalesce("title"::text, '') || ' ' || coalesce("content"::text, '')), plainto_tsquery($1)) as "score" from "articles" where to_tsvector(coalesce("title"::text, '') || ' ' || coalesce("content"::text, '')) @@ plainto_tsquery($2)`
+	want := `select "id", ts_rank(to_tsvector('simple', coalesce("title"::text, '') || ' ' || coalesce("content"::text, '')), plainto_tsquery('simple', $1)) as "score" from "articles" where to_tsvector('simple', coalesce("title"::text, '') || ' ' || coalesce("content"::text, '')) @@ plainto_tsquery('simple', $2)`
 	if sql.SQL != want {
 		t.Fatalf("got SQL %q, want %q", sql.SQL, want)
 	}
@@ -706,7 +706,7 @@ func TestCompileSchemaCreateFullTextIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `create index if not exists "ft_products_code_title" on "products" using gin (to_tsvector('simple', coalesce("code", '') || ' ' || coalesce("title", '')))`
+	want := `create index if not exists "ft_products_code_title" on "products" using gin (to_tsvector('simple', coalesce("code"::text, '') || ' ' || coalesce("title"::text, '')))`
 	if len(statements) != 1 || statements[0].SQL != want {
 		t.Fatalf("got %#v, want %q", statements, want)
 	}

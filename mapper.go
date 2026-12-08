@@ -126,6 +126,9 @@ func assignValueInLocation(dest reflect.Value, value any, loc *time.Location) er
 	}
 
 	if value == nil {
+		if scanner, ok := scannerFor(dest); ok {
+			return scanner.Scan(nil)
+		}
 		if dest.Kind() == reflect.Pointer || dest.Kind() == reflect.Interface || dest.Kind() == reflect.Slice || dest.Kind() == reflect.Map {
 			dest.Set(reflect.Zero(dest.Type()))
 		}

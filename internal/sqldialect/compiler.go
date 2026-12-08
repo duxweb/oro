@@ -377,7 +377,10 @@ func (c *Compiler) compileJoin(join oro.JoinAST, start int) (string, []any, int,
 	if err != nil {
 		return "", nil, start, err
 	}
-	conditions, args, nextIndex := c.compileJoinConditions(join.Conditions, nextIndex)
+	conditions, args, nextIndex, err := c.compileJoinConditions(join.Conditions, nextIndex)
+	if err != nil {
+		return "", nil, start, err
+	}
 	args = append(sourceArgs, args...)
 	return joinType + " " + source + " on " + conditions, args, nextIndex, nil
 }
@@ -393,31 +396,45 @@ func (c *Compiler) compileJoinSource(join oro.JoinAST, start int) (string, []any
 	return c.compileSource(source, start)
 }
 
-func (c *Compiler) compileJoinConditions(conditions []oro.JoinCondition, start int) (string, []any, int) {
+func (c *Compiler) compileJoinConditions(conditions []oro.JoinCondition, start int) (string, []any, int, error) {
 	parts := make([]string, 0, len(conditions))
 	args := []any{}
 	placeholderIndex := start
 	for index, condition := range conditions {
 		prefix := ""
 		if index > 0 {
-			prefix = strings.ToLower(condition.Bool) + " "
+			boolOp := strings.ToLower(strings.TrimSpace(condition.Bool))
+			if boolOp == "" {
+				boolOp = "and"
+			}
+			if boolOp != "and" && boolOp != "or" {
+				return "", nil, start, &oro.Error{Op: c.op("join"), Kind: oro.ErrInvalidArgument, Field: condition.Left}
+			}
+			prefix = boolOp + " "
 		}
 		if len(condition.Group) > 0 {
-			groupSQL, groupArgs, nextIndex := c.compileJoinConditions(condition.Group, placeholderIndex)
+			groupSQL, groupArgs, nextIndex, err := c.compileJoinConditions(condition.Group, placeholderIndex)
+			if err != nil {
+				return "", nil, start, err
+			}
 			parts = append(parts, prefix+"("+groupSQL+")")
 			args = append(args, groupArgs...)
 			placeholderIndex = nextIndex
 			continue
 		}
+		if !oro.IsSafeConditionOperator(condition.Op) {
+			return "", nil, start, &oro.Error{Op: c.op("join"), Kind: oro.ErrInvalidArgument, Field: condition.Left}
+		}
+		normalizedOp := oro.NormalizeConditionOperator(condition.Op)
 		if condition.Column {
-			parts = append(parts, prefix+c.QuoteIdent(condition.Left)+" "+condition.Op+" "+c.QuoteIdent(condition.Right))
+			parts = append(parts, prefix+c.QuoteIdent(condition.Left)+" "+normalizedOp+" "+c.QuoteIdent(condition.Right))
 			continue
 		}
-		parts = append(parts, prefix+c.QuoteIdent(condition.Left)+" "+condition.Op+" "+c.Placeholder(placeholderIndex))
+		parts = append(parts, prefix+c.QuoteIdent(condition.Left)+" "+normalizedOp+" "+c.Placeholder(placeholderIndex))
 		args = append(args, condition.Value)
 		placeholderIndex++
 	}
-	return strings.Join(parts, " "), args, placeholderIndex
+	return strings.Join(parts, " "), args, placeholderIndex, nil
 }
 
 func (c *Compiler) CompileInsert(stmt oro.InsertAST) (oro.CompiledSQL, error) {

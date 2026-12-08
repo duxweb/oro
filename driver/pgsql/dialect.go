@@ -136,7 +136,7 @@ func compilePgSQLFullText(c *sqldialect.Compiler, condition oro.Condition, start
 		return "", nil, start, &oro.Error{Op: "pgsql.fulltext", Kind: oro.ErrInvalidArgument}
 	}
 	vector := pgsqlFullTextVector(c, expr.Fields)
-	return vector + " @@ plainto_tsquery(" + c.Placeholder(start) + ")", []any{expr.Query}, start + 1, nil
+	return vector + " @@ plainto_tsquery('simple', " + c.Placeholder(start) + ")", []any{expr.Query}, start + 1, nil
 }
 
 func compilePgSQLFullTextScore(c *sqldialect.Compiler, item oro.SelectExpr, start int) (string, []any, int, error) {
@@ -145,7 +145,7 @@ func compilePgSQLFullTextScore(c *sqldialect.Compiler, item oro.SelectExpr, star
 		return "", nil, start, &oro.Error{Op: "pgsql.fulltext", Kind: oro.ErrInvalidArgument}
 	}
 	vector := pgsqlFullTextVector(c, expr.Fields)
-	return "ts_rank(" + vector + ", plainto_tsquery(" + c.Placeholder(start) + "))", []any{expr.Query}, start + 1, nil
+	return "ts_rank(" + vector + ", plainto_tsquery('simple', " + c.Placeholder(start) + "))", []any{expr.Query}, start + 1, nil
 }
 
 func pgsqlFullTextVector(c *sqldialect.Compiler, fields []string) string {
@@ -153,7 +153,7 @@ func pgsqlFullTextVector(c *sqldialect.Compiler, fields []string) string {
 	for _, field := range fields {
 		parts = append(parts, "coalesce("+c.QuoteIdent(field)+"::text, '')")
 	}
-	return "to_tsvector(" + strings.Join(parts, " || ' ' || ") + ")"
+	return "to_tsvector('simple', " + strings.Join(parts, " || ' ' || ") + ")"
 }
 
 func compilePgSQLJSON(c *sqldialect.Compiler, condition oro.Condition, start int) (string, []any, int, error) {
@@ -229,11 +229,7 @@ func compilePgSQLCreateIndex(c *sqldialect.Compiler, table string, index oro.Ind
 		columns = append(columns, c.QuoteIdent(field))
 	}
 	if index.FullText {
-		parts := make([]string, 0, len(index.Fields))
-		for _, field := range index.Fields {
-			parts = append(parts, "coalesce("+c.QuoteIdent(field)+", '')")
-		}
-		expr := "to_tsvector('simple', " + strings.Join(parts, " || ' ' || ") + ")"
+		expr := pgsqlFullTextVector(c, index.Fields)
 		return []oro.CompiledSQL{{SQL: "create index if not exists " + c.QuoteIdent(index.Name) + " on " + c.QuoteIdent(table) + " using gin (" + expr + ")"}}, nil
 	}
 	unique := ""

@@ -60,6 +60,57 @@ func TestCompositePrimaryKeyDDL(t *testing.T) {
 	}
 }
 
+func TestCompileJoinRejectsUnsafeOpAndBool(t *testing.T) {
+	c := testPgCompiler()
+	cases := []struct {
+		name string
+		join oro.JoinAST
+	}{
+		{
+			name: "unsafe column op",
+			join: oro.JoinAST{
+				Type:  oro.JoinInner,
+				Table: "orders",
+				Conditions: []oro.JoinCondition{
+					{Left: "orders.user_id", Op: "= 1 OR 1=", Right: "users.id", Column: true},
+				},
+			},
+		},
+		{
+			name: "unsafe value op",
+			join: oro.JoinAST{
+				Type:  oro.JoinInner,
+				Table: "orders",
+				Conditions: []oro.JoinCondition{
+					{Left: "orders.status", Op: "= 'a' --", Value: "paid"},
+				},
+			},
+		},
+		{
+			name: "unsafe bool",
+			join: oro.JoinAST{
+				Type:  oro.JoinInner,
+				Table: "orders",
+				Conditions: []oro.JoinCondition{
+					{Left: "orders.user_id", Op: "=", Right: "users.id", Column: true},
+					{Bool: "and 1=1 or", Left: "orders.status", Op: "=", Value: "paid"},
+				},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := c.Compile(oro.SelectAST{
+				Table: "users",
+				Joins: []oro.JoinAST{tc.join},
+			})
+			if !errors.Is(err, oro.ErrInvalidArgument) {
+				t.Fatalf("expected ErrInvalidArgument for %s, got %v", tc.name, err)
+			}
+		})
+	}
+}
+
 func TestUnsafeCountConditionOperatorRejected(t *testing.T) {
 	c := testPgCompiler()
 	sub := oro.SourceAST{Raw: &oro.RawSpec{SQL: "select count(*) from posts"}}
