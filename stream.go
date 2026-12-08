@@ -221,6 +221,7 @@ func streamQueryPrepared(ctx context.Context, db *DB, spec QuerySpec) (*rowStrea
 }
 
 func streamRaw(ctx context.Context, db *DB, raw RawSpec, timeout time.Duration) (*rowStream, error) {
+	db = resolveContextDB(ctx, db)
 	if err := validateRawSQL(db, raw.SQL); err != nil {
 		return nil, err
 	}

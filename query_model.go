@@ -576,6 +576,9 @@ func (query *ModelQuery[T]) Upsert(ctx context.Context, model *T, options ...Wri
 	if err := query.db.runtime.Mapper.MapModel(prepared.schema, rows[0], model); err != nil {
 		return nil, err
 	}
+	if err := applyModelTransformExtensions(ctx, query.db, prepared.schema, model); err != nil {
+		return nil, err
+	}
 	if err := applyModelAfterWrite(ctx, query, prepared.schema, &prepared.spec, prepared.row, model, 1); err != nil {
 		return nil, err
 	}
@@ -1420,6 +1423,9 @@ func (query *ModelQuery[T]) createWithSpecAndState(ctx context.Context, spec Que
 	if err := query.db.runtime.Mapper.MapModel(schema, rows[0], model); err != nil {
 		return nil, err
 	}
+	if err := applyModelTransformExtensions(ctx, query.db, schema, model); err != nil {
+		return nil, err
+	}
 	if applyState == nil || applyState["__oro_batch_item"] != true {
 		if err := applyModelAfterWriteWithState(ctx, query, schema, &spec, row, model, 1, applyState); err != nil {
 			return nil, err
@@ -1643,6 +1649,9 @@ func (query *ModelQuery[T]) restoreInTransaction(ctx context.Context, spec Query
 }
 
 func (query *ModelQuery[T]) afterFind(ctx context.Context, schema *ModelSchema, model *T) error {
+	if err := applyModelTransformExtensions(ctx, query.db, schema, model); err != nil {
+		return err
+	}
 	if !query.skipHooks {
 		if _, ok := any(model).(afterFindHook); ok {
 			hook := &Hook{DB: query.db, Operation: "find"}

@@ -27,31 +27,47 @@ func WithTx(ctx context.Context, tx *DB) context.Context {
 	})
 }
 
+func txNodeFromContext(ctx context.Context, db *DB) *txContextNode {
+	if ctx == nil || db == nil || db.runtime == nil {
+		return nil
+	}
+	node, _ := ctx.Value(txContextKey{}).(*txContextNode)
+	var closedTop *txContextNode
+	for node != nil {
+		if node.runtime == db.runtime && node.tx != nil && node.tx.session.tx != nil {
+			if !node.tx.session.tx.closed.Load() {
+				return node
+			}
+			if node.tx.session.tx.depth > 0 {
+				node = node.prev
+				continue
+			}
+			closedTop = node
+			break
+		}
+		node = node.prev
+	}
+	return closedTop
+}
+
 // TxFromContext returns the active transaction-bound *DB carried by ctx for
 // db's runtime, or nil when none is present or active.
 //
 // Matching uses db.runtime pointer identity so unrelated *DB instances never
 // cross-contaminate transactions.
 func TxFromContext(ctx context.Context, db *DB) *DB {
-	if ctx == nil || db == nil || db.runtime == nil {
+	node := txNodeFromContext(ctx, db)
+	if node == nil || node.tx == nil || node.tx.session.tx == nil || node.tx.session.tx.closed.Load() {
 		return nil
 	}
-	node, _ := ctx.Value(txContextKey{}).(*txContextNode)
-	for node != nil {
-		if node.runtime == db.runtime {
-			if node.tx != nil && node.tx.session.tx != nil && !node.tx.session.tx.closed {
-				return node.tx
-			}
-			return nil
-		}
-		node = node.prev
-	}
-	return nil
+	return node.tx
 }
 
 // resolveContextDB returns a *DB bound to any active transaction carried by ctx
 // for db's runtime. If db is already explicitly bound to a transaction, db is
-// returned unchanged.
+// returned unchanged. If ctx carries a closed top-level transaction for db's
+// runtime (with no active ancestor), the returned *DB retains the closed
+// txState so subsequent operations fail closed with ErrClosed.
 func resolveContextDB(ctx context.Context, db *DB) *DB {
 	if ctx == nil || db == nil || db.runtime == nil {
 		return db
@@ -59,14 +75,14 @@ func resolveContextDB(ctx context.Context, db *DB) *DB {
 	if db.session.tx != nil {
 		return db
 	}
-	tx := TxFromContext(ctx, db)
-	if tx == nil {
+	node := txNodeFromContext(ctx, db)
+	if node == nil || node.tx == nil {
 		return db
 	}
 	clone := *db
-	clone.session.tx = tx.session.tx
+	clone.session.tx = node.tx.session.tx
 	if !db.session.manualConnection {
-		clone.session.connection = tx.session.connection
+		clone.session.connection = node.tx.session.connection
 	}
 	return &clone
 }

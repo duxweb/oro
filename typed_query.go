@@ -47,46 +47,49 @@ func (query *TypedRawQuery[T]) Timeout(timeout time.Duration) *TypedRawQuery[T] 
 
 // First returns the first mapped DTO or nil when no row is found.
 func (query *TypedTableQuery[T]) First(ctx context.Context) (*T, error) {
-	if structRowsDirectAvailable(query.query.db, query.query.spec) && !query.query.allShards {
-		spec, schema, err := typedTableScanSpec[T](ctx, query.query)
+	q := query.query.withContextDB(ctx)
+	if structRowsDirectAvailable(q.db, q.spec) && !q.allShards {
+		spec, schema, err := typedTableScanSpec[T](ctx, q)
 		if err != nil {
 			return nil, err
 		}
-		return queryStructFirstDirect[T](ctx, query.query.db, spec, schema)
+		return queryStructFirstDirect[T](ctx, q.db, spec, schema)
 	}
-	row, err := query.query.First(ctx)
+	row, err := q.First(ctx)
 	if err != nil || row == nil {
 		return nil, err
 	}
-	return mapDTO[T](query.query.db, row)
+	return mapDTO[T](q.db, row)
 }
 
 // Get returns all matching rows mapped into DTO values.
 func (query *TypedTableQuery[T]) Get(ctx context.Context) ([]*T, error) {
-	if structRowsDirectAvailable(query.query.db, query.query.spec) && !query.query.allShards {
-		spec, schema, err := typedTableScanSpec[T](ctx, query.query)
+	q := query.query.withContextDB(ctx)
+	if structRowsDirectAvailable(q.db, q.spec) && !q.allShards {
+		spec, schema, err := typedTableScanSpec[T](ctx, q)
 		if err != nil {
 			return nil, err
 		}
-		return queryStructRowsDirect[T](ctx, query.query.db, spec, schema)
+		return queryStructRowsDirect[T](ctx, q.db, spec, schema)
 	}
-	rows, err := query.query.Get(ctx)
+	rows, err := q.Get(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return mapDTOs[T](query.query.db, rows)
+	return mapDTOs[T](q.db, rows)
 }
 
 // Stream opens a streaming iterator for mapped DTO values.
 func (query *TypedTableQuery[T]) Stream(ctx context.Context) (Stream[*T], error) {
-	rows, err := streamQuery(ctx, query.query.db, query.query.spec)
+	q := query.query.withContextDB(ctx)
+	rows, err := streamQuery(ctx, q.db, q.spec)
 	if err != nil {
 		return nil, err
 	}
 	return &mappedStream[*T]{
 		rows: rows,
 		mapFn: func(row Map) (*T, error) {
-			return mapDTO[T](query.query.db, row)
+			return mapDTO[T](q.db, row)
 		},
 	}, nil
 }
@@ -376,40 +379,43 @@ func (query *TypedTableQuery[T]) UpsertMany(ctx context.Context, values []Map, o
 
 // First returns the first raw row mapped into T or nil when no row is found.
 func (query *TypedRawQuery[T]) First(ctx context.Context) (*T, error) {
-	if structRowsDirectAvailable(query.query.db, QuerySpec{Cache: query.query.cache}) {
-		schema := typedSchema[T](query.query.db)
-		return queryRawStructFirstDirect[T](ctx, query.query.db, query.query.raw, query.query.timeout, schema)
+	db := resolveContextDB(ctx, query.query.db)
+	if structRowsDirectAvailable(db, QuerySpec{Cache: query.query.cache}) {
+		schema := typedSchema[T](db)
+		return queryRawStructFirstDirect[T](ctx, db, query.query.raw, query.query.timeout, schema)
 	}
 	row, err := query.query.First(ctx)
 	if err != nil || row == nil {
 		return nil, err
 	}
-	return mapDTO[T](query.query.db, row)
+	return mapDTO[T](db, row)
 }
 
 // Get returns all raw rows mapped into T.
 func (query *TypedRawQuery[T]) Get(ctx context.Context) ([]*T, error) {
-	if structRowsDirectAvailable(query.query.db, QuerySpec{Cache: query.query.cache}) {
-		schema := typedSchema[T](query.query.db)
-		return queryRawStructRowsDirect[T](ctx, query.query.db, query.query.raw, query.query.timeout, schema)
+	db := resolveContextDB(ctx, query.query.db)
+	if structRowsDirectAvailable(db, QuerySpec{Cache: query.query.cache}) {
+		schema := typedSchema[T](db)
+		return queryRawStructRowsDirect[T](ctx, db, query.query.raw, query.query.timeout, schema)
 	}
 	rows, err := query.query.Get(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return mapDTOs[T](query.query.db, rows)
+	return mapDTOs[T](db, rows)
 }
 
 // Stream opens a streaming iterator for raw rows mapped into T.
 func (query *TypedRawQuery[T]) Stream(ctx context.Context) (Stream[*T], error) {
-	rows, err := streamRaw(ctx, query.query.db, query.query.raw, query.query.timeout)
+	db := resolveContextDB(ctx, query.query.db)
+	rows, err := streamRaw(ctx, db, query.query.raw, query.query.timeout)
 	if err != nil {
 		return nil, err
 	}
 	return &mappedStream[*T]{
 		rows: rows,
 		mapFn: func(row Map) (*T, error) {
-			return mapDTO[T](query.query.db, row)
+			return mapDTO[T](db, row)
 		},
 	}, nil
 }

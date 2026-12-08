@@ -140,7 +140,7 @@ func pickShardConnection(ctx context.Context, db *DB, schema *ModelSchema, confi
 }
 
 func ensureTransactionShard(db *DB, connection string, schema *ModelSchema) error {
-	if db == nil || db.session.tx == nil || db.session.tx.closed {
+	if db == nil || db.session.tx == nil || db.session.tx.closed.Load() {
 		return nil
 	}
 	if db.session.tx.connection != connection {
@@ -238,7 +238,7 @@ func tableShardSpec(ctx context.Context, query *TableQuery) (QuerySpec, error) {
 }
 
 func ensureTableTransactionShard(db *DB, connection string, spec QuerySpec) error {
-	if db == nil || db.session.tx == nil || db.session.tx.closed {
+	if db == nil || db.session.tx == nil || db.session.tx.closed.Load() {
 		return nil
 	}
 	if db.session.tx.connection != connection {

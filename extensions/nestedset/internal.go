@@ -100,7 +100,11 @@ func (tree *Tree[T]) write(ctx context.Context, fn func(txTree *Tree[T]) error) 
 	if tree.db == nil {
 		return &oro.Error{Op: "nestedset", Kind: oro.ErrInvalidArgument}
 	}
-	return tree.db.Transaction(ctx, func(tx *oro.DB) error {
+	return tree.db.TransactionContext(ctx, func(txCtx context.Context) error {
+		tx := oro.TxFromContext(txCtx, tree.db)
+		if tx == nil {
+			return &oro.Error{Op: "nestedset", Kind: oro.ErrTransactionRequired}
+		}
 		txTree := *tree
 		txTree.db = tx
 		return fn(&txTree)

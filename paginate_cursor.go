@@ -3,12 +3,15 @@ package oro
 import (
 	"bytes"
 	"context"
+	"database/sql/driver"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -46,8 +49,11 @@ func (query *ModelQuery[T]) SimplePaginate(ctx context.Context, page, size int) 
 	if page <= 0 {
 		return nil, &Error{Op: "simple_paginate", Kind: ErrInvalidArgument, Field: "page"}
 	}
-	if size <= 0 {
+	if size <= 0 || size == math.MaxInt {
 		return nil, &Error{Op: "simple_paginate", Kind: ErrInvalidArgument, Field: "size"}
+	}
+	if page > 1 && page-1 > math.MaxInt/size {
+		return nil, &Error{Op: "simple_paginate", Kind: ErrInvalidArgument, Field: "page"}
 	}
 
 	offset := (page - 1) * size
@@ -77,7 +83,7 @@ func (query *ModelQuery[T]) CursorPaginate(ctx context.Context, cursor string, s
 	if q.allShards {
 		return nil, &Error{Op: "cursor_paginate", Kind: ErrUnsupported}
 	}
-	if size <= 0 {
+	if size <= 0 || size == math.MaxInt {
 		return nil, &Error{Op: "cursor_paginate", Kind: ErrInvalidArgument, Field: "size"}
 	}
 	if err := paginateSpecError(q.spec); err != nil {
@@ -88,6 +94,9 @@ func (query *ModelQuery[T]) CursorPaginate(ctx context.Context, cursor string, s
 	if err != nil {
 		return nil, err
 	}
+	if len(spec.Group) > 0 || len(spec.Having) > 0 {
+		return nil, &Error{Op: "cursor_paginate", Kind: ErrInvalidQuery, Model: schema.Name}
+	}
 	if len(schema.Primary) != 1 {
 		return nil, &Error{Op: "cursor_paginate", Kind: ErrInvalidArgument, Model: schema.Name}
 	}
@@ -96,8 +105,11 @@ func (query *ModelQuery[T]) CursorPaginate(ctx context.Context, cursor string, s
 		return nil, &Error{Op: "cursor_paginate", Kind: ErrUnknownField, Model: schema.Name, Field: schema.Primary[0]}
 	}
 
-	orderItems, orderFields, err := resolveCursorOrder(schema, spec.Order, pkField)
+	orderItems, orderFields, err := resolveCursorOrder(spec, schema, pkField)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateSelectIncludesFields("cursor_paginate", spec, schema, orderFields); err != nil {
 		return nil, err
 	}
 
@@ -119,20 +131,20 @@ func (query *ModelQuery[T]) CursorPaginate(ctx context.Context, cursor string, s
 
 	isPrev := decoded != nil && decoded.Dir == "prev"
 	if decoded != nil {
+		dialectName := ""
+		if conn, connErr := connectionForQuery(q.db, pageSpec.Connection); connErr == nil && conn != nil && conn.Dialect != nil {
+			dialectName = conn.Dialect.Name()
+		}
 		columns := make([]string, len(orderItems))
-		ops := make([]string, len(orderItems))
+		descs := make([]bool, len(orderItems))
 		for i := range pageSpec.Order {
 			if isPrev {
 				pageSpec.Order[i].Desc = !pageSpec.Order[i].Desc
 			}
 			columns[i] = pageSpec.Order[i].Expr
-			if pageSpec.Order[i].Desc {
-				ops[i] = "<"
-			} else {
-				ops[i] = ">"
-			}
+			descs[i] = pageSpec.Order[i].Desc
 		}
-		tupleCond := buildCursorTupleCondition(columns, ops, cursorValues)
+		tupleCond := buildCursorTupleCondition(columns, descs, cursorValues, dialectName)
 		pageSpec.SystemWhere = AppendScopedConditions(pageSpec.SystemWhere, tupleCond)
 	}
 
@@ -197,72 +209,134 @@ func (query *ModelQuery[T]) CursorPaginate(ctx context.Context, cursor string, s
 	}, nil
 }
 
-func resolveCursorOrder(schema *ModelSchema, existing []OrderExpr, pkField FieldSchema) ([]OrderExpr, []FieldSchema, error) {
-	items := make([]OrderExpr, 0, len(existing)+1)
-	if len(existing) == 0 {
-		items = append(items, OrderExpr{Expr: pkField.Column, Desc: false})
-	} else {
-		for _, item := range existing {
-			if item.Raw {
-				return nil, nil, &Error{Op: "cursor_paginate", Kind: ErrUnsupported, Model: schema.Name, Field: item.Expr}
-			}
-			items = append(items, item)
-		}
-		last := items[len(items)-1]
-		if last.Expr != pkField.Column {
-			items = append(items, OrderExpr{Expr: pkField.Column, Desc: last.Desc})
-		}
+func resolveCursorOrder(spec QuerySpec, schema *ModelSchema, pkField FieldSchema) ([]OrderExpr, []FieldSchema, error) {
+	items := make([]OrderExpr, 0, len(spec.Order)+1)
+	fields := make([]FieldSchema, 0, len(spec.Order)+1)
+	if len(spec.Order) == 0 {
+		items = append(items, OrderExpr{Expr: qualifyOrderColumn(spec, schema, pkField.Column), Desc: false})
+		fields = append(fields, pkField)
+		return items, fields, nil
 	}
 
-	fields := make([]FieldSchema, 0, len(items))
-	for _, item := range items {
-		field, ok := schema.FieldByDB[item.Expr]
+	for _, item := range spec.Order {
+		if item.Raw {
+			return nil, nil, &Error{Op: "cursor_paginate", Kind: ErrUnsupported, Model: schema.Name, Field: item.Expr}
+		}
+		col, ok := stripBaseTableQualifier(item.Expr, spec, schema)
 		if !ok {
-			field, ok = schema.FieldByGo[item.Expr]
+			return nil, nil, &Error{Op: "cursor_paginate", Kind: ErrUnknownField, Model: schema.Name, Field: item.Expr}
+		}
+		field, ok := schema.FieldByDB[col]
+		if !ok {
+			field, ok = schema.FieldByGo[col]
 		}
 		if !ok {
 			return nil, nil, &Error{Op: "cursor_paginate", Kind: ErrUnknownField, Model: schema.Name, Field: item.Expr}
 		}
+		items = append(items, OrderExpr{
+			Expr: qualifyOrderColumn(spec, schema, field.Column),
+			Desc: item.Desc,
+		})
 		fields = append(fields, field)
+	}
+
+	if fields[len(fields)-1].Column != pkField.Column {
+		last := items[len(items)-1]
+		items = append(items, OrderExpr{
+			Expr: qualifyOrderColumn(spec, schema, pkField.Column),
+			Desc: last.Desc,
+		})
+		fields = append(fields, pkField)
 	}
 	return items, fields, nil
 }
 
-func buildCursorTupleCondition(columns []string, ops []string, values []any) Condition {
-	if len(columns) == 1 {
-		return Condition{Bool: "and", Field: columns[0], Op: ops[0], Value: values[0]}
+func nullsFirstForDirection(dialectName string, desc bool) bool {
+	switch strings.ToLower(dialectName) {
+	case "pgsql", "postgres", "postgresql":
+		return desc
+	default:
+		// SQLite, MySQL, MariaDB: ASC places NULLs first, DESC places NULLs last.
+		return !desc
 	}
+}
+
+func buildCursorStrictCompare(column string, desc bool, value any, dialectName string) (Condition, bool) {
+	nullsFirst := nullsFirstForDirection(dialectName, desc)
+	op := ">"
+	if desc {
+		op = "<"
+	}
+	if value == nil {
+		if nullsFirst {
+			// NULLs come first, so all non-NULL values follow NULL.
+			return Condition{Bool: "and", Field: column, Op: "is not null"}, true
+		}
+		// NULLs come last, so no value strictly follows NULL.
+		return Condition{}, false
+	}
+	if nullsFirst {
+		// NULLs already came before non-NULL values.
+		return Condition{Bool: "and", Field: column, Op: op, Value: value}, true
+	}
+	// NULLs come after all non-NULL values, so both (col op value) and (col IS NULL) follow.
+	return Condition{
+		Bool: "and",
+		Op:   "group",
+		Conditions: []Condition{
+			{Bool: "and", Field: column, Op: op, Value: value},
+			{Bool: "or", Field: column, Op: "is null"},
+		},
+	}, true
+}
+
+func buildCursorTupleCondition(columns []string, descs []bool, values []any, dialectName string) Condition {
 	branches := make([]Condition, 0, len(columns))
 	for i := range columns {
+		strictCond, possible := buildCursorStrictCompare(columns[i], descs[i], values[i], dialectName)
+		if !possible {
+			continue
+		}
+		branchBool := "or"
+		if len(branches) == 0 {
+			branchBool = "and"
+		}
 		if i == 0 {
-			branches = append(branches, Condition{
-				Bool:  "and",
-				Field: columns[0],
-				Op:    ops[0],
-				Value: values[0],
-			})
+			strictCond.Bool = branchBool
+			branches = append(branches, strictCond)
 			continue
 		}
 		group := make([]Condition, 0, i+1)
 		for j := 0; j < i; j++ {
-			group = append(group, Condition{
-				Bool:  "and",
-				Field: columns[j],
-				Op:    "=",
-				Value: values[j],
-			})
+			if values[j] == nil {
+				group = append(group, Condition{
+					Bool:  "and",
+					Field: columns[j],
+					Op:    "is null",
+				})
+			} else {
+				group = append(group, Condition{
+					Bool:  "and",
+					Field: columns[j],
+					Op:    "=",
+					Value: values[j],
+				})
+			}
 		}
-		group = append(group, Condition{
-			Bool:  "and",
-			Field: columns[i],
-			Op:    ops[i],
-			Value: values[i],
-		})
+		strictCond.Bool = "and"
+		group = append(group, strictCond)
 		branches = append(branches, Condition{
-			Bool:       "or",
+			Bool:       branchBool,
 			Op:         "group",
 			Conditions: group,
 		})
+	}
+	if len(branches) == 0 {
+		return Condition{Bool: "and", Op: "raw", Value: RawSpec{SQL: "1 = 0"}}
+	}
+	if len(branches) == 1 {
+		branches[0].Bool = "and"
+		return branches[0]
 	}
 	return Condition{
 		Bool:       "and",
@@ -292,7 +366,13 @@ func unwrapCursorValue(val any) any {
 		if rv.IsNil() {
 			return nil
 		}
-		return rv.Elem().Interface()
+		val = rv.Elem().Interface()
+		rv = rv.Elem()
+	}
+	if valuer, ok := val.(driver.Valuer); ok {
+		if v, err := valuer.Value(); err == nil {
+			return v
+		}
 	}
 	if rv.Kind() == reflect.Struct {
 		validField := rv.FieldByName("Valid")
@@ -305,6 +385,28 @@ func unwrapCursorValue(val any) any {
 		}
 	}
 	return val
+}
+
+func nullableStructValueType(t reflect.Type) (reflect.Type, bool) {
+	validField, ok := t.FieldByName("Valid")
+	if !ok || validField.Type.Kind() != reflect.Bool {
+		return nil, false
+	}
+	if vField, ok := t.FieldByName("Value"); ok {
+		return vField.Type, true
+	}
+	if vField, ok := t.FieldByName("V"); ok {
+		return vField.Type, true
+	}
+	if t.NumField() == 2 {
+		for i := 0; i < 2; i++ {
+			f := t.Field(i)
+			if f.Name != "Valid" && f.IsExported() {
+				return f.Type, true
+			}
+		}
+	}
+	return nil, false
 }
 
 func encodeCursor(dir string, values []any) (string, error) {
@@ -362,10 +464,8 @@ func coerceCursorValue(raw any, targetType reflect.Type) (any, error) {
 		targetType = targetType.Elem()
 	}
 	if targetType.Kind() == reflect.Struct && targetType != timeType {
-		if vField, ok := targetType.FieldByName("Value"); ok {
-			if validField, ok2 := targetType.FieldByName("Valid"); ok2 && validField.Type.Kind() == reflect.Bool {
-				targetType = vField.Type
-			}
+		if inner, ok := nullableStructValueType(targetType); ok {
+			targetType = inner
 		}
 	}
 

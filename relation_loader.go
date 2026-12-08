@@ -446,7 +446,7 @@ func queryRelationModelsDirect(ctx context.Context, db *DB, spec QuerySpec, sche
 	var chunk reflect.Value
 	chunkIdx := 0
 	results := make([]loadedTargetModel, 0, resultCapacity(spec.Limit))
-	emitAfterFind := hasEventHandlers(db, AfterFind)
+	emitAfterFind := hasEventHandlers(db, AfterFind) || hasModelTransformExtensions(db, schema)
 	for rows.Next() {
 		if !chunk.IsValid() || chunkIdx >= chunk.Len() {
 			chunk = reflect.MakeSlice(sliceType, chunkCap, chunkCap)
@@ -977,7 +977,13 @@ func newMappedModel(db *DB, schema *ModelSchema, row Map) (any, error) {
 }
 
 func emitRelationAfterFind(ctx context.Context, db *DB, schema *ModelSchema, model any) error {
-	if !hasEventHandlers(db, AfterFind) || model == nil || schema == nil {
+	if model == nil || schema == nil {
+		return nil
+	}
+	if err := applyModelTransformExtensions(ctx, db, schema, model); err != nil {
+		return err
+	}
+	if !hasEventHandlers(db, AfterFind) {
 		return nil
 	}
 	event := modelEvent(db, schema, model, "find").withName(AfterFind)

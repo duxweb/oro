@@ -49,7 +49,7 @@ func (writer *RelationOperator) Replace(ctx context.Context, target any) error {
 	if schema.Kind != RelationHasOne {
 		return &Error{Op: "relation.replace", Kind: ErrUnsupported, Relation: schema.Name}
 	}
-	return writer.db.Transaction(ctx, func(tx *DB) error {
+	return resolveContextDB(ctx, writer.db).Transaction(ctx, func(tx *DB) error {
 		operator := tx.Relation(writer.relation)
 		if err := operator.Unset(ctx); err != nil {
 			return err
@@ -75,7 +75,7 @@ func (writer *RelationOperator) AddMany(ctx context.Context, targets any) error 
 	if err != nil {
 		return err
 	}
-	return writer.db.Transaction(ctx, func(tx *DB) error {
+	return resolveContextDB(ctx, writer.db).Transaction(ctx, func(tx *DB) error {
 		operator := tx.Relation(writer.relation)
 		for _, value := range values {
 			if err := operator.Add(ctx, value); err != nil {
@@ -103,7 +103,7 @@ func (writer *RelationOperator) RemoveMany(ctx context.Context, targets any) err
 	if err != nil {
 		return err
 	}
-	return writer.db.Transaction(ctx, func(tx *DB) error {
+	return resolveContextDB(ctx, writer.db).Transaction(ctx, func(tx *DB) error {
 		operator := tx.Relation(writer.relation)
 		for _, value := range values {
 			if err := operator.Remove(ctx, value); err != nil {
@@ -129,7 +129,7 @@ func (writer *RelationOperator) AttachMany(ctx context.Context, targets any) err
 	if err != nil {
 		return err
 	}
-	return writer.db.Transaction(ctx, func(tx *DB) error {
+	return resolveContextDB(ctx, writer.db).Transaction(ctx, func(tx *DB) error {
 		for _, row := range rows {
 			if _, err := tx.Table(writer.relation.relationSchema().Through).Create(ctx, row); err != nil {
 				return err
@@ -166,7 +166,7 @@ func (writer *RelationOperator) DetachMany(ctx context.Context, targets any) err
 	if err != nil {
 		return err
 	}
-	return writer.db.Transaction(ctx, func(tx *DB) error {
+	return resolveContextDB(ctx, writer.db).Transaction(ctx, func(tx *DB) error {
 		operator := tx.Relation(writer.relation)
 		for _, targetID := range targetIDs {
 			if err := operator.detachID(ctx, targetID); err != nil {
@@ -204,7 +204,7 @@ func (writer *RelationOperator) UpdateThrough(ctx context.Context, target any, d
 }
 
 func (writer *RelationOperator) Sync(ctx context.Context, targets any) error {
-	return writer.db.Transaction(ctx, func(tx *DB) error {
+	return resolveContextDB(ctx, writer.db).Transaction(ctx, func(tx *DB) error {
 		operator := tx.Relation(writer.relation)
 		if err := operator.syncDetachMissing(ctx, targets); err != nil {
 			return err

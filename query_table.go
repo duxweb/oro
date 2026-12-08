@@ -549,7 +549,7 @@ func (query *TableQuery) FirstOrCreate(ctx context.Context, values Map, conflict
 	}
 	affected, err := upsertRowsAffected(ctx, query.db, WriteSpec{
 		QuerySpec: spec,
-		Values:    []Map{values},
+		Values:    []Map{copyMap(values)},
 		Conflict: ConflictSpec{
 			Columns:   append([]string(nil), conflictColumns...),
 			DoNothing: true,

@@ -94,7 +94,7 @@ func (db *DB) runTransaction(ctx context.Context, fn func(txCtx context.Context,
 			attempts = db.runtime.Config.Retry.TxDeadlockAttempts
 		}
 	}
-	if attempts <= 0 {
+	if attempts <= 0 || (db != nil && db.session.tx != nil) {
 		attempts = 1
 	}
 	timeout := options.timeout
@@ -182,7 +182,7 @@ func (db *DB) Begin(ctx context.Context, opts ...TxOption) (*DB, error) {
 
 func (db *DB) beginNested(ctx context.Context) (*DB, error) {
 	state := db.session.tx
-	if state == nil || state.tx == nil || state.closed {
+	if state == nil || state.tx == nil || state.closed.Load() {
 		return nil, &Error{Op: "begin", Kind: ErrTransactionRequired}
 	}
 	if state.spSeq == nil {
@@ -195,12 +195,14 @@ func (db *DB) beginNested(ctx context.Context) (*DB, error) {
 	}
 
 	clone := *db
-	cloneState := *state
-	cloneState.depth = nextDepth
-	cloneState.savepoint = name
-	cloneState.parent = state
-	cloneState.onCommit = nil
-	clone.session.tx = &cloneState
+	clone.session.tx = &txState{
+		connection: state.connection,
+		tx:         state.tx,
+		depth:      nextDepth,
+		savepoint:  name,
+		spSeq:      state.spSeq,
+		parent:     state,
+	}
 	return &clone, nil
 }
 
@@ -211,11 +213,13 @@ func (db *DB) OnCommit(fn func()) error {
 	if state == nil {
 		return &Error{Op: "transaction.on_commit", Kind: ErrTransactionRequired}
 	}
-	if state.closed {
-		return &Error{Op: "transaction.on_commit", Kind: ErrClosed}
-	}
 	if fn == nil {
 		return &Error{Op: "transaction.on_commit", Kind: ErrInvalidArgument}
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.closed.Load() {
+		return &Error{Op: "transaction.on_commit", Kind: ErrClosed}
 	}
 	state.onCommit = append(state.onCommit, fn)
 	return nil
@@ -227,7 +231,7 @@ func (db *DB) Commit(ctx context.Context) error {
 	if state == nil {
 		return &Error{Op: "commit", Kind: ErrTransactionRequired}
 	}
-	if state.closed {
+	if state.closed.Load() {
 		return &Error{Op: "commit", Kind: ErrClosed}
 	}
 
@@ -239,9 +243,15 @@ func (db *DB) Commit(ctx context.Context) error {
 		if _, err := state.tx.ExecContext(ctx, "release savepoint "+spName); err != nil {
 			return translateTxError(db, err)
 		}
-		state.closed = true
-		if state.parent != nil {
-			state.parent.onCommit = append(state.parent.onCommit, state.onCommit...)
+		state.mu.Lock()
+		state.closed.Store(true)
+		callbacks := state.onCommit
+		state.onCommit = nil
+		state.mu.Unlock()
+		if state.parent != nil && len(callbacks) > 0 {
+			state.parent.mu.Lock()
+			state.parent.onCommit = append(state.parent.onCommit, callbacks...)
+			state.parent.mu.Unlock()
 		}
 		if err := emitEvent(ctx, db, &Event{Name: AfterCommit, Operation: "commit"}); err != nil {
 			return err
@@ -251,10 +261,12 @@ func (db *DB) Commit(ctx context.Context) error {
 	if err := state.tx.Commit(); err != nil {
 		return translateTxError(db, err)
 	}
-	state.closed = true
-	eventErr := emitEvent(ctx, db, &Event{Name: AfterCommit, Operation: "commit"})
+	state.mu.Lock()
+	state.closed.Store(true)
 	callbacks := state.onCommit
 	state.onCommit = nil
+	state.mu.Unlock()
+	eventErr := emitEvent(ctx, db, &Event{Name: AfterCommit, Operation: "commit"})
 	for _, callback := range callbacks {
 		callback()
 	}
@@ -267,7 +279,7 @@ func (db *DB) Rollback(ctx context.Context) error {
 	if state == nil {
 		return nil
 	}
-	if state.closed {
+	if state.closed.Load() {
 		return nil
 	}
 
@@ -281,15 +293,19 @@ func (db *DB) Rollback(ctx context.Context) error {
 		if _, err := state.tx.ExecContext(rbCtx, "rollback to savepoint "+spName); err != nil {
 			return translateTxError(db, err)
 		}
-		state.closed = true
+		state.mu.Lock()
+		state.closed.Store(true)
 		state.onCommit = nil
+		state.mu.Unlock()
 		return emitEvent(rbCtx, db, &Event{Name: AfterRollback, Operation: "rollback"})
 	}
 	if err := state.tx.Rollback(); err != nil {
 		return translateTxError(db, err)
 	}
-	state.closed = true
+	state.mu.Lock()
+	state.closed.Store(true)
 	state.onCommit = nil
+	state.mu.Unlock()
 	rbCtx, cancel := rollbackContext(ctx)
 	defer cancel()
 	return emitEvent(rbCtx, db, &Event{Name: AfterRollback, Operation: "rollback"})
@@ -306,7 +322,7 @@ type Savepoint struct {
 // Savepoint creates a savepoint on the current transaction.
 func (db *DB) Savepoint(ctx context.Context) (*Savepoint, error) {
 	state := db.txState()
-	if state == nil || state.tx == nil || state.closed {
+	if state == nil || state.tx == nil || state.closed.Load() {
 		return nil, &Error{Op: "savepoint", Kind: ErrTransactionRequired}
 	}
 	if state.spSeq == nil {
@@ -316,7 +332,10 @@ func (db *DB) Savepoint(ctx context.Context) (*Savepoint, error) {
 	if _, err := state.tx.ExecContext(ctx, "savepoint "+name); err != nil {
 		return nil, translateTxError(db, err)
 	}
-	return &Savepoint{db: db, name: name, callbacks: len(state.onCommit)}, nil
+	state.mu.Lock()
+	cbCount := len(state.onCommit)
+	state.mu.Unlock()
+	return &Savepoint{db: db, name: name, callbacks: cbCount}, nil
 }
 
 // Rollback rolls back to the savepoint.
@@ -325,7 +344,7 @@ func (savepoint *Savepoint) Rollback(ctx context.Context) error {
 		return nil
 	}
 	state := savepoint.db.txState()
-	if state == nil || state.tx == nil || state.closed {
+	if state == nil || state.tx == nil || state.closed.Load() {
 		return &Error{Op: "savepoint.rollback", Kind: ErrTransactionRequired}
 	}
 	rbCtx, cancel := rollbackContext(ctx)
@@ -334,7 +353,9 @@ func (savepoint *Savepoint) Rollback(ctx context.Context) error {
 	if err != nil {
 		return translateTxError(savepoint.db, err)
 	}
+	state.mu.Lock()
 	state.onCommit = state.onCommit[:min(savepoint.callbacks, len(state.onCommit))]
+	state.mu.Unlock()
 	savepoint.closed = true
 	return nil
 }
@@ -345,7 +366,7 @@ func (savepoint *Savepoint) Release(ctx context.Context) error {
 		return nil
 	}
 	state := savepoint.db.txState()
-	if state == nil || state.tx == nil || state.closed {
+	if state == nil || state.tx == nil || state.closed.Load() {
 		return &Error{Op: "savepoint.release", Kind: ErrTransactionRequired}
 	}
 	_, err := state.tx.ExecContext(ctx, "release savepoint "+savepoint.name)

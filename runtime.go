@@ -58,8 +58,9 @@ type txState struct {
 	depth      int
 	savepoint  string
 	spSeq      *atomic.Uint64
-	closed     bool
+	closed     atomic.Bool
 	parent     *txState
+	mu         sync.Mutex
 	onCommit   []func()
 }
 

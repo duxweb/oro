@@ -2,6 +2,7 @@ package nestedset_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/duxweb/oro"
@@ -549,4 +550,29 @@ func TestApplyNestedSetOnModelQuery(t *testing.T) {
 		t.Fatalf("apply roots: %v", err)
 	}
 	assertNames(t, roots, []string{"root"})
+}
+
+func TestNestedSetTransactionContextRollback(t *testing.T) {
+	db, ctx := openNestedSetDB(t)
+	tree := nestedset.Use[category](db)
+
+	sentinel := errors.New("rollback nestedset tx")
+	err := db.TransactionContext(ctx, func(txCtx context.Context) error {
+		root, err := tree.CreateRoot(txCtx, &category{Name: "tx-root"})
+		if err != nil {
+			return err
+		}
+		if _, err := tree.CreateChild(txCtx, root.ID, &category{Name: "tx-child"}); err != nil {
+			return err
+		}
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("expected sentinel error, got %v", err)
+	}
+
+	count, err := db.Use[category]().Count(ctx)
+	if err != nil || count != 0 {
+		t.Fatalf("expected nestedset writes inside TransactionContext to roll back, got count=%d err=%v", count, err)
+	}
 }

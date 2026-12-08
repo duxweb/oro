@@ -42,6 +42,16 @@ type StatefulExtension interface {
 	State() any
 }
 
+// ModelTransformExtension transforms model instances after they are mapped from
+// database rows (reads, preloaded relations, Create, and Upsert).
+// HandlesModel lets Oro skip non-matching models with zero overhead and keeps
+// CreateMany batching intact for unaffected models.
+type ModelTransformExtension interface {
+	Extension
+	HandlesModel(schema *ModelSchema) bool
+	AfterModelLoad(ctx context.Context, db *DB, schema *ModelSchema, model any) error
+}
+
 type ExtensionFunc struct {
 	ExtensionName string
 	Fn            func(db *DB) error
@@ -160,16 +170,49 @@ type perRowWriteExtension interface {
 	TransformsWriteValues() bool
 }
 
-func hasPerRowWriteExtensions(db *DB) bool {
+func hasPerRowWriteExtensions(db *DB, schema *ModelSchema) bool {
 	if db == nil || db.runtime == nil {
 		return false
 	}
 	for _, extension := range db.runtime.Config.Extensions {
 		if hook, ok := extension.(perRowWriteExtension); ok && hook.TransformsWriteValues() {
+			if mte, ok := extension.(ModelTransformExtension); ok && schema != nil {
+				if !mte.HandlesModel(schema) {
+					continue
+				}
+			}
 			return true
 		}
 	}
 	return false
+}
+
+func hasModelTransformExtensions(db *DB, schema *ModelSchema) bool {
+	if db == nil || db.runtime == nil || schema == nil {
+		return false
+	}
+	for _, extension := range db.runtime.Config.Extensions {
+		if hook, ok := extension.(ModelTransformExtension); ok && hook.HandlesModel(schema) {
+			return true
+		}
+	}
+	return false
+}
+
+func applyModelTransformExtensions(ctx context.Context, db *DB, schema *ModelSchema, model any) error {
+	if db == nil || db.runtime == nil || schema == nil || model == nil {
+		return nil
+	}
+	for _, extension := range db.runtime.Config.Extensions {
+		hook, ok := extension.(ModelTransformExtension)
+		if !ok || !hook.HandlesModel(schema) {
+			continue
+		}
+		if err := hook.AfterModelLoad(ctx, db, schema, model); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func extensionShardValues(ctx context.Context, db *DB) (Map, error) {

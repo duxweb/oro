@@ -5,6 +5,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -31,6 +32,13 @@ var (
 	ErrMalformedCiphertext = errors.New("encrypted: malformed ciphertext")
 	// ErrDecryptionFailed is returned when AES-256-GCM authentication or decryption fails.
 	ErrDecryptionFailed = errors.New("encrypted: decryption failed")
+	// ErrUnsupportedFieldType is returned when a configured encrypted field uses an unsupported Go type.
+	ErrUnsupportedFieldType = errors.New("encrypted: unsupported field type")
+)
+
+var (
+	oroNullStringType = reflect.TypeOf(oro.Null[string]{})
+	sqlNullStringType = reflect.TypeOf(sql.NullString{})
 )
 
 // KeyRing manages the primary AES-256-GCM encryption key and optional legacy
@@ -76,8 +84,7 @@ func (r *KeyRing) AddLegacyKey(id string, key []byte) error {
 	return nil
 }
 
-// IsEncrypted reports whether value already carries a valid oroenc:v1 wire
-// format prefix.
+// IsEncrypted reports whether value carries the oroenc:v1 wire format prefix.
 func IsEncrypted(value string) bool {
 	if !strings.HasPrefix(value, wirePrefix) {
 		return false
@@ -87,15 +94,29 @@ func IsEncrypted(value string) bool {
 	return ok && kid != "" && payload != ""
 }
 
-// Encrypt encrypts plaintext using the primary AES-256-GCM key and returns
-// oroenc:v1:<kid>:<base64url(nonce||ciphertext)>. Empty strings and values that
-// already carry a valid encrypted wire prefix are returned unchanged.
+// Encrypt encrypts plaintext using the primary AES-256-GCM key with no AAD and
+// returns oroenc:v1:<kid>:<base64url(nonce||ciphertext)>.
 func (r *KeyRing) Encrypt(plaintext string) (string, error) {
-	if plaintext == "" || IsEncrypted(plaintext) {
+	return r.EncryptWithAAD(plaintext, nil)
+}
+
+// EncryptWithAAD encrypts plaintext using the primary AES-256-GCM key bound to
+// optional additional authenticated data (AAD). Empty strings are returned
+// unchanged. Values that already authenticate and decrypt cleanly with a known
+// key in this KeyRing and the same AAD are returned unchanged (idempotent).
+// Unauthenticated strings that merely start with "oroenc:v1:" are encrypted as
+// normal plaintext so callers cannot spoof the wire prefix to bypass encryption.
+func (r *KeyRing) EncryptWithAAD(plaintext string, aad []byte) (string, error) {
+	if plaintext == "" {
 		return plaintext, nil
 	}
 	if r == nil {
 		return "", ErrInvalidKey
+	}
+	if strings.HasPrefix(plaintext, wirePrefix) {
+		if _, err := r.DecryptWithAAD(plaintext, aad); err == nil {
+			return plaintext, nil
+		}
 	}
 	r.mu.RLock()
 	kid := r.primaryID
@@ -109,13 +130,21 @@ func (r *KeyRing) Encrypt(plaintext string) (string, error) {
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return "", fmt.Errorf("encrypted: generate nonce: %w", err)
 	}
-	sealed := aead.Seal(nonce, nonce, []byte(plaintext), nil)
+	sealed := aead.Seal(nonce, nonce, []byte(plaintext), aad)
 	return wirePrefix + kid + ":" + base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
-// Decrypt decrypts an oroenc:v1 value using the matching key ID from the
-// KeyRing. Empty strings and unprefixed plaintext values pass through unchanged.
+// Decrypt decrypts an oroenc:v1 value with no AAD using the matching key ID
+// from the KeyRing. Empty strings and unprefixed plaintext values pass through
+// unchanged.
 func (r *KeyRing) Decrypt(value string) (string, error) {
+	return r.DecryptWithAAD(value, nil)
+}
+
+// DecryptWithAAD decrypts an oroenc:v1 value bound to optional AAD using the
+// matching key ID from the KeyRing. Empty strings and unprefixed plaintext
+// values pass through unchanged.
+func (r *KeyRing) DecryptWithAAD(value string, aad []byte) (string, error) {
 	if value == "" || !strings.HasPrefix(value, wirePrefix) {
 		return value, nil
 	}
@@ -144,7 +173,7 @@ func (r *KeyRing) Decrypt(value string) (string, error) {
 		return "", ErrMalformedCiphertext
 	}
 	nonce, ciphertext := raw[:nonceSize], raw[nonceSize:]
-	plain, err := aead.Open(nil, nonce, ciphertext, nil)
+	plain, err := aead.Open(nil, nonce, ciphertext, aad)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrDecryptionFailed, err)
 	}
@@ -201,8 +230,9 @@ type extension struct {
 }
 
 // Extension returns an oro.Extension that transparently encrypts configured
-// fields on write (Create, CreateMany, Update, Upsert) and decrypts them on
-// read (Find, First, Get, Preload) and after Create.
+// fields on write (Create, CreateMany, Update, Upsert, and TableQuery writes)
+// and decrypts them on read (Find, First, Get, Stream, Chunk, Preload) as well
+// as after Create and Upsert, bound to table:column AAD.
 func Extension(ring *KeyRing, opts ...Option) oro.Extension {
 	config := Config{}
 	for _, opt := range opts {
@@ -233,12 +263,25 @@ func (e extension) Install(_ *oro.DB) error {
 }
 
 // TransformsWriteValues signals Oro's batch-create fast path to route rows
-// through ApplyWrite so each row's configured fields are encrypted.
+// for handled models through ApplyWrite so configured fields are encrypted.
 func (e extension) TransformsWriteValues() bool {
 	return len(e.fields) > 0
 }
 
-func (e extension) ApplyWrite(_ context.Context, _ *oro.DB, spec *oro.WriteSpec) error {
+// HandlesModel reports whether schema contains any configured encrypted field.
+func (e extension) HandlesModel(schema *oro.ModelSchema) bool {
+	if schema == nil || len(e.fields) == 0 {
+		return false
+	}
+	for _, field := range schema.Fields {
+		if e.matchesField(field) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e extension) ApplyWrite(_ context.Context, db *oro.DB, spec *oro.WriteSpec) error {
 	if spec == nil || len(spec.Values) == 0 || len(e.fields) == 0 {
 		return nil
 	}
@@ -248,8 +291,17 @@ func (e extension) ApplyWrite(_ context.Context, _ *oro.DB, spec *oro.WriteSpec)
 		return nil
 	}
 
-	targetKeys := e.resolveTargetKeys(spec.Model)
-	if len(targetKeys) == 0 {
+	schema := spec.Model
+	if schema == nil && db != nil && spec.Table != "" {
+		schema = oro.SchemaForTable(db, spec.Table)
+	}
+	tableName := spec.Table
+	if schema != nil && schema.Table != "" {
+		tableName = schema.Table
+	}
+
+	targetCols := e.resolveTargetColumns(schema)
+	if len(targetCols) == 0 {
 		return nil
 	}
 
@@ -258,12 +310,12 @@ func (e extension) ApplyWrite(_ context.Context, _ *oro.DB, spec *oro.WriteSpec)
 		if len(row) == 0 {
 			continue
 		}
-		for key := range targetKeys {
+		for key, colName := range targetCols {
 			raw, exists := row[key]
 			if !exists || raw == nil {
 				continue
 			}
-			encryptedVal, err := e.encryptAny(raw)
+			encryptedVal, err := e.encryptAny(raw, columnAAD(tableName, colName))
 			if err != nil {
 				return err
 			}
@@ -273,18 +325,13 @@ func (e extension) ApplyWrite(_ context.Context, _ *oro.DB, spec *oro.WriteSpec)
 	return nil
 }
 
-func (e extension) Events() map[oro.EventName]oro.EventHandler {
-	return map[oro.EventName]oro.EventHandler{
-		oro.AfterFind:   e.handleDecryptEvent,
-		oro.AfterCreate: e.handleDecryptEvent,
-	}
-}
-
-func (e extension) handleDecryptEvent(_ context.Context, event *oro.Event) error {
-	if event == nil || event.Model == nil || event.Schema == nil || len(e.fields) == 0 {
+// AfterModelLoad decrypts configured fields on model after mapping from DB rows
+// (before model AfterFind / AfterCreate hooks and even when SkipEvents is set).
+func (e extension) AfterModelLoad(_ context.Context, _ *oro.DB, schema *oro.ModelSchema, model any) error {
+	if model == nil || schema == nil || len(e.fields) == 0 {
 		return nil
 	}
-	rv := reflect.ValueOf(event.Model)
+	rv := reflect.ValueOf(model)
 	if !rv.IsValid() || rv.Kind() != reflect.Ptr || rv.IsNil() {
 		return nil
 	}
@@ -293,7 +340,7 @@ func (e extension) handleDecryptEvent(_ context.Context, event *oro.Event) error
 		return nil
 	}
 
-	for _, field := range event.Schema.Fields {
+	for _, field := range schema.Fields {
 		if !e.matchesField(field) {
 			continue
 		}
@@ -301,11 +348,18 @@ func (e extension) handleDecryptEvent(_ context.Context, event *oro.Event) error
 		if !fv.IsValid() || !fv.CanSet() {
 			continue
 		}
-		if err := e.decryptReflectField(fv); err != nil {
+		if err := e.decryptReflectField(fv, columnAAD(schema.Table, field.Column)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func columnAAD(table, column string) []byte {
+	if table == "" && column == "" {
+		return nil
+	}
+	return []byte(table + ":" + column)
 }
 
 func (e extension) matchesField(field oro.FieldSchema) bool {
@@ -318,85 +372,232 @@ func (e extension) matchesField(field oro.FieldSchema) bool {
 	return false
 }
 
-func (e extension) resolveTargetKeys(schema *oro.ModelSchema) map[string]struct{} {
-	keys := make(map[string]struct{}, len(e.fields)*2)
+// resolveTargetColumns maps row map keys (DB column or Go field name) to the
+// canonical DB column name used for AAD binding.
+func (e extension) resolveTargetColumns(schema *oro.ModelSchema) map[string]string {
+	cols := make(map[string]string, len(e.fields)*2)
 	if schema == nil {
 		for name := range e.fields {
-			keys[name] = struct{}{}
+			cols[name] = name
 		}
-		return keys
+		return cols
 	}
 	for _, field := range schema.Fields {
 		if e.matchesField(field) {
-			keys[field.Column] = struct{}{}
-			keys[field.Name] = struct{}{}
+			cols[field.Column] = field.Column
+			cols[field.Name] = field.Column
 		}
 	}
-	return keys
+	return cols
 }
 
-func (e extension) encryptAny(val any) (any, error) {
+func (e extension) encryptAny(val any, aad []byte) (any, error) {
+	if val == nil {
+		return nil, nil
+	}
 	switch v := val.(type) {
 	case string:
-		return e.ring.Encrypt(v)
+		return e.ring.EncryptWithAAD(v, aad)
 	case *string:
 		if v == nil {
 			return nil, nil
 		}
-		enc, err := e.ring.Encrypt(*v)
+		enc, err := e.ring.EncryptWithAAD(*v, aad)
 		if err != nil {
 			return nil, err
 		}
 		return &enc, nil
+	case []byte:
+		if len(v) == 0 {
+			return v, nil
+		}
+		enc, err := e.ring.EncryptWithAAD(string(v), aad)
+		if err != nil {
+			return nil, err
+		}
+		return []byte(enc), nil
+	case sql.NullString:
+		if !v.Valid {
+			return v, nil
+		}
+		enc, err := e.ring.EncryptWithAAD(v.String, aad)
+		if err != nil {
+			return nil, err
+		}
+		return sql.NullString{String: enc, Valid: true}, nil
+	case *sql.NullString:
+		if v == nil {
+			return nil, nil
+		}
+		if !v.Valid {
+			cp := *v
+			return &cp, nil
+		}
+		enc, err := e.ring.EncryptWithAAD(v.String, aad)
+		if err != nil {
+			return nil, err
+		}
+		out := sql.NullString{String: enc, Valid: true}
+		return &out, nil
 	case oro.Null[string]:
 		if !v.Valid {
 			return v, nil
 		}
-		enc, err := e.ring.Encrypt(v.Value)
+		enc, err := e.ring.EncryptWithAAD(v.Value, aad)
 		if err != nil {
 			return nil, err
 		}
 		return oro.NullOf(enc), nil
-	default:
-		return val, nil
+	case *oro.Null[string]:
+		if v == nil {
+			return nil, nil
+		}
+		if !v.Valid {
+			cp := *v
+			return &cp, nil
+		}
+		enc, err := e.ring.EncryptWithAAD(v.Value, aad)
+		if err != nil {
+			return nil, err
+		}
+		out := oro.NullOf(enc)
+		return &out, nil
 	}
+
+	rv := reflect.ValueOf(val)
+	switch rv.Kind() {
+	case reflect.String:
+		enc, err := e.ring.EncryptWithAAD(rv.String(), aad)
+		if err != nil {
+			return nil, err
+		}
+		out := reflect.New(rv.Type()).Elem()
+		out.SetString(enc)
+		return out.Interface(), nil
+	case reflect.Ptr:
+		if rv.IsNil() {
+			return nil, nil
+		}
+		if rv.Type().Elem().Kind() == reflect.String {
+			enc, err := e.ring.EncryptWithAAD(rv.Elem().String(), aad)
+			if err != nil {
+				return nil, err
+			}
+			out := reflect.New(rv.Type().Elem())
+			out.Elem().SetString(enc)
+			return out.Interface(), nil
+		}
+	case reflect.Slice:
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			if rv.Len() == 0 {
+				return val, nil
+			}
+			enc, err := e.ring.EncryptWithAAD(string(rv.Bytes()), aad)
+			if err != nil {
+				return nil, err
+			}
+			out := reflect.MakeSlice(rv.Type(), len(enc), len(enc))
+			reflect.Copy(out, reflect.ValueOf([]byte(enc)))
+			return out.Interface(), nil
+		}
+	}
+	return nil, fmt.Errorf("%w: %T", ErrUnsupportedFieldType, val)
 }
 
-func (e extension) decryptReflectField(fv reflect.Value) error {
+func (e extension) decryptReflectField(fv reflect.Value, aad []byte) error {
 	switch fv.Kind() {
 	case reflect.String:
-		dec, err := e.ring.Decrypt(fv.String())
+		dec, err := e.ring.DecryptWithAAD(fv.String(), aad)
 		if err != nil {
 			return err
 		}
 		fv.SetString(dec)
 		return nil
-	case reflect.Ptr:
-		if fv.IsNil() || fv.Type().Elem().Kind() != reflect.String {
+	case reflect.Slice:
+		if fv.Type().Elem().Kind() == reflect.Uint8 {
+			if fv.Len() == 0 {
+				return nil
+			}
+			dec, err := e.ring.DecryptWithAAD(string(fv.Bytes()), aad)
+			if err != nil {
+				return err
+			}
+			out := reflect.MakeSlice(fv.Type(), len(dec), len(dec))
+			reflect.Copy(out, reflect.ValueOf([]byte(dec)))
+			fv.Set(out)
 			return nil
 		}
-		dec, err := e.ring.Decrypt(fv.Elem().String())
-		if err != nil {
-			return err
+		return fmt.Errorf("%w: %s", ErrUnsupportedFieldType, fv.Type())
+	case reflect.Ptr:
+		if fv.IsNil() {
+			return nil
 		}
-		out := reflect.New(fv.Type().Elem())
-		out.Elem().SetString(dec)
-		fv.Set(out)
-		return nil
+		elemType := fv.Type().Elem()
+		switch {
+		case elemType.Kind() == reflect.String:
+			dec, err := e.ring.DecryptWithAAD(fv.Elem().String(), aad)
+			if err != nil {
+				return err
+			}
+			out := reflect.New(elemType)
+			out.Elem().SetString(dec)
+			fv.Set(out)
+			return nil
+		case elemType == oroNullStringType:
+			nullVal := fv.Elem().Interface().(oro.Null[string])
+			if !nullVal.Valid {
+				return nil
+			}
+			dec, err := e.ring.DecryptWithAAD(nullVal.Value, aad)
+			if err != nil {
+				return err
+			}
+			out := oro.NullOf(dec)
+			fv.Set(reflect.ValueOf(&out))
+			return nil
+		case elemType == sqlNullStringType:
+			nullVal := fv.Elem().Interface().(sql.NullString)
+			if !nullVal.Valid {
+				return nil
+			}
+			dec, err := e.ring.DecryptWithAAD(nullVal.String, aad)
+			if err != nil {
+				return err
+			}
+			out := sql.NullString{String: dec, Valid: true}
+			fv.Set(reflect.ValueOf(&out))
+			return nil
+		default:
+			return fmt.Errorf("%w: %s", ErrUnsupportedFieldType, fv.Type())
+		}
 	case reflect.Struct:
-		if fv.Type() == reflect.TypeOf(oro.Null[string]{}) {
+		switch fv.Type() {
+		case oroNullStringType:
 			nullVal := fv.Interface().(oro.Null[string])
 			if !nullVal.Valid {
 				return nil
 			}
-			dec, err := e.ring.Decrypt(nullVal.Value)
+			dec, err := e.ring.DecryptWithAAD(nullVal.Value, aad)
 			if err != nil {
 				return err
 			}
 			fv.Set(reflect.ValueOf(oro.NullOf(dec)))
+			return nil
+		case sqlNullStringType:
+			nullVal := fv.Interface().(sql.NullString)
+			if !nullVal.Valid {
+				return nil
+			}
+			dec, err := e.ring.DecryptWithAAD(nullVal.String, aad)
+			if err != nil {
+				return err
+			}
+			fv.Set(reflect.ValueOf(sql.NullString{String: dec, Valid: true}))
+			return nil
+		default:
+			return fmt.Errorf("%w: %s", ErrUnsupportedFieldType, fv.Type())
 		}
-		return nil
 	default:
-		return nil
+		return fmt.Errorf("%w: %s", ErrUnsupportedFieldType, fv.Type())
 	}
 }

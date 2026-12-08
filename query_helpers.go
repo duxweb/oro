@@ -499,7 +499,7 @@ func connectionForQuery(db *DB, connectionName string) (*Connection, error) {
 	if db == nil || db.runtime == nil || db.runtime.Conns == nil {
 		return nil, &Error{Op: "connection", Kind: ErrInvalidArgument}
 	}
-	if db.session.tx != nil && db.session.tx.closed {
+	if db.session.tx != nil && db.session.tx.closed.Load() {
 		return nil, &Error{Op: "connection", Kind: ErrClosed}
 	}
 	if connectionName == "" {
@@ -512,10 +512,10 @@ func connectionForQuery(db *DB, connectionName string) (*Connection, error) {
 }
 
 func execForQuery(db *DB, conn *Connection) ExecContext {
-	if db != nil && db.session.tx != nil && !db.session.tx.closed && db.session.tx.connection == conn.Name {
+	if db != nil && db.session.tx != nil && !db.session.tx.closed.Load() && db.session.tx.connection == conn.Name {
 		return db.session.tx.tx
 	}
-	if db != nil && db.session.tx != nil && db.session.tx.closed {
+	if db != nil && db.session.tx != nil && db.session.tx.closed.Load() {
 		return nil
 	}
 	return conn.Primary
@@ -558,7 +558,7 @@ func usesDefaultExecutor(db *DB) bool {
 }
 
 func runnerForQuery(db *DB, conn *Connection) sqlRunner {
-	if db != nil && conn != nil && db.session.tx != nil && !db.session.tx.closed && db.session.tx.connection == conn.Name {
+	if db != nil && conn != nil && db.session.tx != nil && !db.session.tx.closed.Load() && db.session.tx.connection == conn.Name {
 		return sqlRunner{conn: conn, tx: db.session.tx.tx}
 	}
 	if conn == nil {
@@ -844,7 +844,7 @@ func validateQueryLock(db *DB, conn *Connection, lock LockSpec) error {
 	if lock.Mode == LockNone {
 		return nil
 	}
-	if db == nil || db.session.tx == nil || db.session.tx.closed {
+	if db == nil || db.session.tx == nil || db.session.tx.closed.Load() {
 		return &Error{Op: "lock", Kind: ErrTransactionRequired}
 	}
 	capabilities := conn.Dialect.Capabilities()
@@ -941,6 +941,7 @@ func querySpecSelectAST(spec QuerySpec) (*SelectAST, error) {
 }
 
 func execRawRows(ctx context.Context, db *DB, raw RawSpec, cache CacheSpec, timeout time.Duration) ([]Map, error) {
+	db = resolveContextDB(ctx, db)
 	if err := validateRawSQL(db, raw.SQL); err != nil {
 		return nil, err
 	}
@@ -970,6 +971,7 @@ func execRawRows(ctx context.Context, db *DB, raw RawSpec, cache CacheSpec, time
 }
 
 func execRaw(ctx context.Context, db *DB, raw RawSpec, timeout time.Duration) (int64, error) {
+	db = resolveContextDB(ctx, db)
 	if err := validateRawSQL(db, raw.SQL); err != nil {
 		return 0, err
 	}

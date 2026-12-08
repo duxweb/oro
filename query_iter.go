@@ -3,6 +3,7 @@ package oro
 import (
 	"context"
 	"iter"
+	"strings"
 )
 
 // ChunkSeq streams matching models in batches of size using Go's native
@@ -31,7 +32,7 @@ func (query *ModelQuery[T]) ChunkSeq(ctx context.Context, size int) iter.Seq2[[]
 		if len(spec.Order) == 0 {
 			for _, fieldName := range schema.Primary {
 				field := schema.FieldByGo[fieldName]
-				spec.Order = append(spec.Order, OrderExpr{Expr: field.Column})
+				spec.Order = append(spec.Order, OrderExpr{Expr: qualifyOrderColumn(spec, schema, field.Column)})
 			}
 		}
 		if len(spec.Order) == 0 {
@@ -97,6 +98,10 @@ func (query *ModelQuery[T]) ChunkByIDSeq(ctx context.Context, size int) iter.Seq
 			yield(nil, err)
 			return
 		}
+		if len(spec.Group) > 0 || len(spec.Having) > 0 {
+			yield(nil, &Error{Op: "chunk_by_id", Kind: ErrInvalidQuery, Model: schema.Name})
+			return
+		}
 		if len(schema.Primary) != 1 {
 			yield(nil, &Error{Op: "chunk_by_id", Kind: ErrInvalidArgument, Model: schema.Name})
 			return
@@ -106,7 +111,23 @@ func (query *ModelQuery[T]) ChunkByIDSeq(ctx context.Context, size int) iter.Seq
 			yield(nil, &Error{Op: "chunk_by_id", Kind: ErrUnknownField, Model: schema.Name, Field: schema.Primary[0]})
 			return
 		}
-		spec.Order = []OrderExpr{{Expr: pkField.Column}}
+		if err := validateSelectIncludesFields("chunk_by_id", spec, schema, []FieldSchema{pkField}); err != nil {
+			yield(nil, err)
+			return
+		}
+		if len(spec.Order) > 0 {
+			if len(spec.Order) != 1 || spec.Order[0].Raw || spec.Order[0].Desc {
+				yield(nil, &Error{Op: "chunk_by_id", Kind: ErrInvalidQuery, Model: schema.Name})
+				return
+			}
+			col, ok := stripBaseTableQualifier(spec.Order[0].Expr, spec, schema)
+			if !ok || (col != pkField.Column && col != pkField.Name) {
+				yield(nil, &Error{Op: "chunk_by_id", Kind: ErrInvalidQuery, Model: schema.Name})
+				return
+			}
+		}
+		pkCol := qualifyOrderColumn(spec, schema, pkField.Column)
+		spec.Order = []OrderExpr{{Expr: pkCol}}
 
 		var lastID any
 		hasLastID := false
@@ -122,7 +143,7 @@ func (query *ModelQuery[T]) ChunkByIDSeq(ctx context.Context, size int) iter.Seq
 			if hasLastID {
 				chunkSpec.SystemWhere = AppendScopedConditions(
 					chunkSpec.SystemWhere,
-					Condition{Field: pkField.Column, Op: ">", Value: lastID},
+					Condition{Field: pkCol, Op: ">", Value: lastID},
 				)
 			}
 
@@ -206,6 +227,86 @@ func hydrateLoadedModels[T any](ctx context.Context, query *ModelQuery[T], spec 
 		}
 		if err := query.afterApply(ctx, schema, model); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func baseTableQualifier(spec QuerySpec, schema *ModelSchema) string {
+	if spec.Alias != "" {
+		return spec.Alias
+	}
+	if spec.Table != "" {
+		return spec.Table
+	}
+	if schema != nil {
+		return schema.Table
+	}
+	return ""
+}
+
+func stripBaseTableQualifier(expr string, spec QuerySpec, schema *ModelSchema) (string, bool) {
+	dot := strings.IndexByte(expr, '.')
+	if dot < 0 {
+		return expr, true
+	}
+	prefix := expr[:dot]
+	col := expr[dot+1:]
+	if prefix == spec.Alias || prefix == spec.Table || (schema != nil && prefix == schema.Table) {
+		return col, true
+	}
+	return expr, false
+}
+
+func qualifyOrderColumn(spec QuerySpec, schema *ModelSchema, column string) string {
+	if len(spec.Joins) == 0 || strings.Contains(column, ".") {
+		return column
+	}
+	if qualifier := baseTableQualifier(spec, schema); qualifier != "" {
+		return qualifier + "." + column
+	}
+	return column
+}
+
+func validateSelectIncludesFields(op string, spec QuerySpec, schema *ModelSchema, fields []FieldSchema) error {
+	if len(spec.Select) == 0 {
+		return nil
+	}
+	for _, item := range spec.Select {
+		if item.Raw {
+			continue
+		}
+		expr := strings.TrimSpace(item.Expr)
+		if expr == "*" {
+			return nil
+		}
+		if col, ok := stripBaseTableQualifier(expr, spec, schema); ok && col == "*" {
+			return nil
+		}
+	}
+	for _, field := range fields {
+		found := false
+		for _, item := range spec.Select {
+			if item.Alias != "" {
+				if item.Alias == field.Column || item.Alias == field.Name {
+					found = true
+					break
+				}
+				continue
+			}
+			if item.Raw {
+				continue
+			}
+			expr := strings.TrimSpace(item.Expr)
+			if col, ok := stripBaseTableQualifier(expr, spec, schema); ok {
+				if col == field.Column || col == field.Name {
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			return &Error{Op: op, Kind: ErrInvalidQuery, Model: schema.Name, Field: field.Name}
 		}
 	}
 	return nil
