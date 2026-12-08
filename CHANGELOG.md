@@ -9,10 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-08
+
 ### Added
 
 - Added read-only `DB.SyncPlan`, including unsafe changes and without creating the schema snapshot table.
 - Added transaction-scoped `DB.OnCommit` callbacks with savepoint-aware merge and rollback behavior.
+- Added `iter.Seq2` streaming iterators (`ChunkSeq`, `ChunkByIDSeq`, `LazyByID`) for bounded-memory table scans.
+- Added `SimplePaginate` (`LIMIT+1` without `COUNT(*)`) and NULL-aware keyset `CursorPaginate`.
+- Added context-propagated `TransactionContext`, `WithTx`, and `TxFromContext` with automatic nested savepoints and runtime isolation.
+- Added `extensions/encrypted` (`KeyRing` key rotation + AES-256-GCM with `table:column` AAD).
+- Added 5-ORM `-benchmem` benchmark suite (Oro vs GORM, XORM, Bun, LaravelGo) across SQLite and MySQL 8.4, and added standard `skills/oro/SKILL.md` for `npx skills add duxweb/oro`.
+
+### Fixed
+
+- Hardened cursor pagination, encrypted extension AAD/rotation, and transaction context reuse safety across dialects.
 
 ## [0.1.3] - 2026-10-23
 

@@ -9,10 +9,21 @@
 
 ## [未发布]
 
+## [0.1.4] - 2026-12-08
+
 ### 新增
 
 - 新增只读的 `DB.SyncPlan`，返回不安全变更且不会创建结构快照表。
 - 新增事务级 `DB.OnCommit` 回调，支持 savepoint 合并并在回滚时丢弃。
+- 新增基于 `iter.Seq2` 的流式迭代查询（`ChunkSeq`、`ChunkByIDSeq`、`LazyByID`），支持恒定内存扫描与提前中断。
+- 新增 `SimplePaginate`（免 `COUNT(*)` 的 `LIMIT+1` 分页）与支持 `NULL` 键的游标分页 `CursorPaginate`。
+- 新增上下文传播事务 `TransactionContext` / `WithTx` / `TxFromContext`，自动支持嵌套 `SAVEPOINT` 与运行时隔离。
+- 新增字段加密扩展 `extensions/encrypted`（`KeyRing` 多密钥轮换 + AES-256-GCM `table:column` AAD）。
+- 新增 SQLite / MySQL 8.4 五大 ORM `-benchmem` 基准对比（含 LaravelGo），并新增 `skills/oro/SKILL.md`（支持 `npx skills add duxweb/oro`）。
+
+### 修复
+
+- 加固游标分页边界、字段加密 AAD/轮换及事务上下文隔离复用校验。
 
 ## [0.1.3] - 2026-10-23
 
