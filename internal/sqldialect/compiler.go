@@ -42,6 +42,7 @@ type Profile struct {
 	Name                 string
 	QuoteChar            string
 	NumberedPlaceholders bool
+	EscapeLikeLiteral    string
 	OffsetWithoutLimit   string
 	AutoIncrementPK      string
 	InlineColumnComment  bool
@@ -797,7 +798,11 @@ func (c *Compiler) compileWhere(conditions []oro.Condition, start int) (string, 
 					if condition.Escape != `\` {
 						return "", nil, &oro.Error{Op: c.op("where"), Kind: oro.ErrInvalidArgument, Field: condition.Field}
 					}
-					sql += " escape '\\'"
+					escapeLiteral := c.Profile.EscapeLikeLiteral
+					if escapeLiteral == "" {
+						escapeLiteral = `'\'`
+					}
+					sql += " escape " + escapeLiteral
 				}
 				parts = append(parts, sql)
 				args = append(args, condition.Value)

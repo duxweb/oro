@@ -303,7 +303,7 @@ func TestCompileSelectEscapedLike(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "select * from `products` where `code` like ? escape '\\'"
+	want := "select * from `products` where `code` like ? escape '\\\\'"
 	if sql.SQL != want {
 		t.Fatalf("got SQL %q, want %q", sql.SQL, want)
 	}

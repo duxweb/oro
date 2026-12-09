@@ -14,6 +14,7 @@ type dialect struct{}
 var mysqlCompiler = sqldialect.New(sqldialect.Profile{
 	Name:                 "mysql",
 	QuoteChar:            "`",
+	EscapeLikeLiteral:    `'\\'`,
 	OffsetWithoutLimit:   " limit 18446744073709551615",
 	AutoIncrementPK:      "primary key auto_increment",
 	InlineColumnComment:  true,
