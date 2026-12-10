@@ -39,6 +39,9 @@ generation. Requires **Go 1.27+** (the API uses generic methods, e.g.
 - Struct field-index reflection goes through `internal/reflectx`.
 - Read scoping (soft-delete / tenant / extensions) is applied once at
   `finalizeReadSpec` / `modelQuerySpec`; do not duplicate it per call site.
+- Global English-first code standard: all Go source code, comments, error
+  messages, and test names/fixtures MUST be written in English. Localized text
+  belongs strictly in bilingual docs (`docs/.../zh-cn/`, `CHANGELOG.zh-CN.md`).
 
 ## Changes
 
