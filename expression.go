@@ -74,6 +74,33 @@ func (field FieldExpr) EndsWith(value string) Condition {
 	return Condition{Field: field.Name, Op: "like", Value: "%" + EscapeLike(value), Escape: `\`}
 }
 
+// ILike returns a case-insensitive LIKE condition (compiles to ILIKE on PostgreSQL
+// and LIKE on SQLite/MySQL) without escaping wildcard characters.
+func (field FieldExpr) ILike(value any) Condition {
+	return Condition{Field: field.Name, Op: "ilike", Value: value}
+}
+
+// NotILike returns a case-insensitive NOT LIKE condition (compiles to NOT ILIKE on PostgreSQL
+// and NOT LIKE on SQLite/MySQL) without escaping wildcard characters.
+func (field FieldExpr) NotILike(value any) Condition {
+	return Condition{Field: field.Name, Op: "not ilike", Value: value}
+}
+
+// ContainsFold returns an escaped, cross-dialect case-insensitive substring match.
+func (field FieldExpr) ContainsFold(value string) Condition {
+	return Condition{Field: field.Name, Op: "ilike", Value: "%" + EscapeLike(value) + "%", Escape: `\`}
+}
+
+// StartsWithFold returns an escaped, cross-dialect case-insensitive prefix match.
+func (field FieldExpr) StartsWithFold(value string) Condition {
+	return Condition{Field: field.Name, Op: "ilike", Value: EscapeLike(value) + "%", Escape: `\`}
+}
+
+// EndsWithFold returns an escaped, cross-dialect case-insensitive suffix match.
+func (field FieldExpr) EndsWithFold(value string) Condition {
+	return Condition{Field: field.Name, Op: "ilike", Value: "%" + EscapeLike(value), Escape: `\`}
+}
+
 // In returns an IN condition for a list of values.
 func (field FieldExpr) In(values ...any) Condition {
 	return Condition{Field: field.Name, Op: "in_values", Value: append([]any(nil), values...)}

@@ -357,6 +357,26 @@ func TestCompileSelectRejectsUnsafeOperator(t *testing.T) {
 	}
 }
 
+func TestCompileSelectFoldLike(t *testing.T) {
+	sql, err := (dialect{}).Compile(oro.SelectAST{
+		Table: "products",
+		Where: []oro.Condition{
+			oro.Field("code").ContainsFold(`100%_Abc`),
+			oro.Field("tag").NotILike("legacy%"),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `select * from "products" where "code" ilike $1 escape '\' and "tag" not ilike $2`
+	if sql.SQL != want {
+		t.Fatalf("got SQL %q, want %q", sql.SQL, want)
+	}
+	if len(sql.Args) != 2 || sql.Args[0] != `%100\%\_Abc%` || sql.Args[1] != "legacy%" {
+		t.Fatalf("unexpected args %#v", sql.Args)
+	}
+}
+
 func TestCompileSelectEscapedLike(t *testing.T) {
 	sql, err := (dialect{}).Compile(oro.SelectAST{
 		Table: "products",

@@ -42,6 +42,7 @@ type Profile struct {
 	Name                 string
 	QuoteChar            string
 	NumberedPlaceholders bool
+	SupportsILike        bool
 	EscapeLikeLiteral    string
 	OffsetWithoutLimit   string
 	AutoIncrementPK      string
@@ -784,6 +785,14 @@ func (c *Compiler) compileWhere(conditions []oro.Condition, start int) (string, 
 				return "", nil, &oro.Error{Op: c.op("where"), Kind: oro.ErrInvalidArgument, Field: condition.Field}
 			}
 			normalizedOp := oro.NormalizeConditionOperator(condition.Op)
+			if !c.Profile.SupportsILike {
+				switch normalizedOp {
+				case "ilike":
+					normalizedOp = "like"
+				case "not ilike":
+					normalizedOp = "not like"
+				}
+			}
 			if source, ok := condition.Value.(*oro.SourceAST); ok {
 				sql, sourceArgs, nextIndex, err := c.compileScalarSource(*source, placeholderIndex, c.op("where"))
 				if err != nil {
