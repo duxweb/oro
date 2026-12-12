@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/duxweb/oro"
+	"github.com/duxweb/oro/driver/sqlite/internal/fold"
 )
 
 type driver struct {
@@ -41,7 +42,7 @@ func (driver driver) Open(ctx context.Context) (*sql.DB, error) {
 }
 
 func (driver driver) Dialect() oro.Dialect {
-	return dialect{disableReturning: driver.config.disableReturning}
+	return dialect{disableReturning: driver.config.disableReturning, unicodeFold: driver.config.driverName == "sqlite" && fold.Registered}
 }
 
 func (driver driver) Inspector(db *sql.DB) oro.Inspector {

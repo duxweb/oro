@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Decode numeric byte slices in typed projections, including MySQL decimal aggregates.
+- Only run MySQL and PostgreSQL integration tests on explicitly configured disposable databases. Fail on connection errors and verify schema upgrades and nested rollbacks across all three drivers in CI.
+
 ## [0.1.5] - 2026-12-09
 
 ### Fixed

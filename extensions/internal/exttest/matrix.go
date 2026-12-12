@@ -2,10 +2,7 @@ package exttest
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -24,19 +21,14 @@ type DriverCase struct {
 }
 
 func DriverCases() []DriverCase {
-	mysqlDSN := os.Getenv("ORO_MYSQL_DSN")
-	if mysqlDSN == "" {
-		mysqlDSN = "root:root@tcp(localhost:3306)/duxorm?parseTime=true&multiStatements=false"
+	cases := []DriverCase{{Name: "sqlite", Driver: sqlite.Open(":memory:")}}
+	if dsn := os.Getenv("ORO_MYSQL_DSN"); dsn != "" {
+		cases = append(cases, DriverCase{Name: "mysql", Driver: mysql.Open(dsn)})
 	}
-	pgsqlDSN := os.Getenv("ORO_PGSQL_DSN")
-	if pgsqlDSN == "" {
-		pgsqlDSN = "postgres://root@localhost:5432/duxorm?sslmode=disable"
+	if dsn := os.Getenv("ORO_PGSQL_DSN"); dsn != "" {
+		cases = append(cases, DriverCase{Name: "pgsql", Driver: pgsql.Open(dsn)})
 	}
-	return []DriverCase{
-		{Name: "sqlite", Driver: sqlite.Open(":memory:")},
-		{Name: "mysql", Driver: mysql.Open(mysqlDSN)},
-		{Name: "pgsql", Driver: pgsql.Open(pgsqlDSN)},
-	}
+	return cases
 }
 
 type OpenOptions struct {
@@ -66,9 +58,6 @@ func Open(t *testing.T, testCase DriverCase, options OpenOptions) (*oro.DB, cont
 		Extensions: options.Extensions,
 	})
 	if err != nil {
-		if Unavailable(err) {
-			t.Skipf("%s database unavailable: %v", testCase.Name, err)
-		}
 		t.Fatal(err)
 	}
 	reset(t, ctx, db, options.Prefix, options.Tables...)
@@ -93,44 +82,12 @@ func reset(t *testing.T, ctx context.Context, db *oro.DB, prefix string, tables 
 	t.Helper()
 	for _, table := range tables {
 		_, err := db.Raw("drop table if exists " + prefix + table).Exec(ctx)
-		if err != nil && !Unavailable(err) {
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	_, err := db.Raw("drop table if exists " + prefix + "oro_schema").Exec(ctx)
-	if err != nil && !Unavailable(err) {
+	if err != nil {
 		t.Fatal(err)
 	}
-}
-
-func Unavailable(err error) bool {
-	if err == nil {
-		return false
-	}
-	var ormErr *oro.Error
-	if errors.As(err, &ormErr) && ormErr.Cause != nil {
-		err = ormErr.Cause
-	}
-	message := strings.ToLower(fmt.Sprint(err))
-	unavailableParts := []string{
-		"connection refused",
-		"connect: connection refused",
-		"no such host",
-		"connection reset",
-		"server closed",
-		"timeout",
-		"deadline exceeded",
-		"access denied",
-		"authentication failed",
-		"password authentication failed",
-		"unknown database",
-		"database \"duxorm\" does not exist",
-		"role \"root\" does not exist",
-	}
-	for _, part := range unavailableParts {
-		if strings.Contains(message, part) {
-			return true
-		}
-	}
-	return false
 }

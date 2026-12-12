@@ -465,46 +465,18 @@ func (query *ModelQuery[T]) Stream(ctx context.Context) (Stream[*T], error) {
 
 // Chunk iterates matching models in batches.
 func (query *ModelQuery[T]) Chunk(ctx context.Context, size int, fn func([]*T) error) error {
-	query = query.withContextDB(ctx)
-	if query.allShards {
-		return &Error{Op: "chunk", Kind: ErrUnsupported}
-	}
 	if fn == nil {
 		return &Error{Op: "chunk", Kind: ErrInvalidArgument}
 	}
-	if err := chunkSpecError(query.spec); err != nil {
-		return err
-	}
-	spec, schema, err := modelQuerySpec(ctx, query)
-	if err != nil {
-		return err
-	}
-	if len(spec.Order) == 0 {
-		for _, fieldName := range schema.Primary {
-			field := schema.FieldByGo[fieldName]
-			spec.Order = append(spec.Order, OrderExpr{Expr: field.Column})
+	for models, err := range query.ChunkSeq(ctx, size) {
+		if err != nil {
+			return err
+		}
+		if err = fn(models); err != nil {
+			return err
 		}
 	}
-	spec.Limit = &size
-	return chunkMaps(ctx, spec, func(chunkSpec QuerySpec) ([]Map, error) {
-		return queryRowsPrepared(ctx, query.db, chunkSpec)
-	}, func(rows []Map) error {
-		models := make([]*T, 0, len(rows))
-		for _, row := range rows {
-			model := new(T)
-			if err := query.db.runtime.Mapper.MapModel(schema, row, model); err != nil {
-				return err
-			}
-			if err := query.afterFind(ctx, schema, model); err != nil {
-				return err
-			}
-			if err := query.afterApply(ctx, schema, model); err != nil {
-				return err
-			}
-			models = append(models, model)
-		}
-		return fn(models)
-	})
+	return nil
 }
 
 // Each calls fn for every matching model.

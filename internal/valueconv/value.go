@@ -38,6 +38,8 @@ func Bool(value any) (bool, error) {
 		return typedValue != 0, nil
 	case string:
 		return strconv.ParseBool(typedValue)
+	case []byte:
+		return strconv.ParseBool(string(typedValue))
 	default:
 		return false, fmt.Errorf("cannot convert %T to bool", value)
 	}
@@ -60,6 +62,8 @@ func Int64(value any) (int64, error) {
 		return int64(typedValue), nil
 	case string:
 		return strconv.ParseInt(typedValue, 10, 64)
+	case []byte:
+		return strconv.ParseInt(string(typedValue), 10, 64)
 	case internaltypes.Decimal:
 		return strconv.ParseInt(string(typedValue), 10, 64)
 	default:
@@ -92,6 +96,8 @@ func Uint64(value any) (uint64, error) {
 		return uint64(typedValue), nil
 	case string:
 		return strconv.ParseUint(typedValue, 10, 64)
+	case []byte:
+		return strconv.ParseUint(string(typedValue), 10, 64)
 	case internaltypes.Decimal:
 		return strconv.ParseUint(string(typedValue), 10, 64)
 	default:
@@ -113,6 +119,8 @@ func Float64(value any) (float64, error) {
 		return float64(typedValue), nil
 	case string:
 		return strconv.ParseFloat(typedValue, 64)
+	case []byte:
+		return strconv.ParseFloat(string(typedValue), 64)
 	case internaltypes.Decimal:
 		return strconv.ParseFloat(string(typedValue), 64)
 	default:

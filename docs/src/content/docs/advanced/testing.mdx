@@ -18,19 +18,15 @@ go test ./driver/mysql
 go test ./driver/pgsql
 ```
 
-MySQL and PostgreSQL use local defaults unless environment variables override them:
+SQLite runs by default. Set `ORO_MYSQL_DSN` or `ORO_PGSQL_DSN` to enable the corresponding driver and extension integration tests. Connection failures then fail the tests.
+
+**Use disposable databases only.** Tests drop fixture tables and `oro_schema`. Run packages serially with `-p 1` when they share databases.
+
+On Unix, run the following as a non-root user to start isolated MySQL and PostgreSQL instances on private sockets. The script removes temporary data after the command exits. Put `mysqld`, `mysql`, `initdb`, `postgres`, `pg_ctl`, and `psql` on PATH or set `PG_BINDIR` for the PostgreSQL tools.
 
 ```bash
-ORO_MYSQL_DSN='root:root@tcp(localhost:3306)/duxorm?parseTime=true&multiStatements=false'
-ORO_PGSQL_DSN='postgres://root@localhost:5432/duxorm?sslmode=disable'
+.github/scripts/with-temporary-databases.sh go test -race -p 1 -count=1 ./driver/... ./extensions/...
 ```
-
-The local development convention is:
-
-| Driver | Host | User | Password | Database |
-| --- | --- | --- | --- | --- |
-| MySQL | `localhost` | `root` | `root` | `duxorm` |
-| PostgreSQL | `localhost` | `root` | empty | `duxorm` |
 
 ## Shared matrix
 

@@ -95,6 +95,9 @@ db.Raw("select ...")   // raw SQL
 
 Oro adapters (`driver/sqlite`, `driver/mysql`, `driver/pgsql`) wrap standard `database/sql` without forcing a concrete driver — applications choose the real SQL driver via normal blank imports.
 
+For Unicode simple case folding with the default `sqlite.Open` driver, replace the blank import of `modernc.org/sqlite` with `_ "github.com/duxweb/oro/driver/sqlite/unicodefold"`. This enables a deterministic function on both sides of `ILike`, `NotILike`, `ContainsFold`, `StartsWithFold` and `EndsWithFold`. Native SQLite (including wrapped or custom drivers) normally folds ASCII only. MySQL uses the column collation and PostgreSQL uses native `ILIKE`.
+
+
 ---
 
 ## Quick Start

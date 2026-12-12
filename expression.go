@@ -76,6 +76,8 @@ func (field FieldExpr) EndsWith(value string) Condition {
 
 // ILike returns a case-insensitive LIKE condition (compiles to ILIKE on PostgreSQL
 // and LIKE on SQLite/MySQL) without escaping wildcard characters.
+// MySQL follows the column collation. Native SQLite LIKE folds ASCII only.
+// Import driver/sqlite/unicodefold for Unicode simple folding with modernc SQLite.
 func (field FieldExpr) ILike(value any) Condition {
 	return Condition{Field: field.Name, Op: "ilike", Value: value}
 }
@@ -86,17 +88,17 @@ func (field FieldExpr) NotILike(value any) Condition {
 	return Condition{Field: field.Name, Op: "not ilike", Value: value}
 }
 
-// ContainsFold returns an escaped, cross-dialect case-insensitive substring match.
+// ContainsFold matches an escaped literal substring using ILike semantics.
 func (field FieldExpr) ContainsFold(value string) Condition {
 	return Condition{Field: field.Name, Op: "ilike", Value: "%" + EscapeLike(value) + "%", Escape: `\`}
 }
 
-// StartsWithFold returns an escaped, cross-dialect case-insensitive prefix match.
+// StartsWithFold matches an escaped literal prefix using ILike semantics.
 func (field FieldExpr) StartsWithFold(value string) Condition {
 	return Condition{Field: field.Name, Op: "ilike", Value: EscapeLike(value) + "%", Escape: `\`}
 }
 
-// EndsWithFold returns an escaped, cross-dialect case-insensitive suffix match.
+// EndsWithFold matches an escaped literal suffix using ILike semantics.
 func (field FieldExpr) EndsWithFold(value string) Condition {
 	return Condition{Field: field.Name, Op: "ilike", Value: "%" + EscapeLike(value), Escape: `\`}
 }

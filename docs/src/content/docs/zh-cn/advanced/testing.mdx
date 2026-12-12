@@ -37,28 +37,14 @@ go test ./driver/mysql
 go test ./driver/pgsql
 ```
 
-SQLite 测试默认可直接运行。MySQL 和 PostgreSQL 需要本地数据库。
+默认运行 SQLite。指定 `ORO_MYSQL_DSN` 或 `ORO_PGSQL_DSN` 后，对应驱动与扩展的集成测试会启用，连接失败会导致测试失败。
 
-## 本地数据库配置
+**仅使用一次性数据库。** 测试会删除测试表和 `oro_schema`。多个包共用数据库时，必须使用 `-p 1` 串行执行。
 
-默认测试配置：
-
-| 驱动 | Host | 用户 | 密码 | 数据库 |
-| --- | --- | --- | --- | --- |
-| MySQL | `localhost` | `root` | `root` | `duxorm` |
-| PostgreSQL | `localhost` | `root` | 空 | `duxorm` |
-
-可以通过环境变量覆盖：
+在 Unix 上，以普通用户执行下列命令，脚本会通过私有套接字启动独立的 MySQL 和 PostgreSQL 实例，命令退出后清理临时数据。请将 `mysqld`、`mysql`、`initdb`、`postgres`、`pg_ctl` 和 `psql` 加入 PATH，也可以用 `PG_BINDIR` 指定 PostgreSQL 工具目录。
 
 ```bash
-export ORO_MYSQL_DSN='root:root@tcp(localhost:3306)/duxorm?parseTime=true&multiStatements=false'
-export ORO_PGSQL_DSN='postgres://root@localhost:5432/duxorm?sslmode=disable'
-```
-
-再运行：
-
-```bash
-go test ./driver/mysql ./driver/pgsql
+.github/scripts/with-temporary-databases.sh go test -race -p 1 -count=1 ./driver/... ./extensions/...
 ```
 
 ## 共享行为矩阵
@@ -144,18 +130,6 @@ benchmark 主要用于比较同一台机器、同一数据库配置、同一数�
 | 性能优化 | `cd benchmarks/ormbench && ORO_BENCH_DRIVER=sqlite ORO_BENCH_SQLITE_DRIVER=mattn go test -bench=. -benchmem -run '^$' -benchtime=1s -count=10 -timeout=0` |
 | 文档改动 | `cd docs && pnpm run build` |
 | 示例改动 | `go run ./examples/...` 分目录执行 |
-
-## 测试数据安全
-
-MySQL/PostgreSQL 集成测试会操作 `duxorm` 数据库中的测试表。不要把测试 DSN 指向生产库。
-
-建议本地准备专用数据库：
-
-```sql
-create database duxorm;
-```
-
-CI 环境应使用一次性数据库或容器数据库。
 
 ## 第三方驱动测试建议
 

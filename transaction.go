@@ -106,9 +106,9 @@ func (db *DB) runTransaction(ctx context.Context, fn func(txCtx context.Context,
 
 	var lastErr error
 	for attempt := 0; attempt < attempts; attempt++ {
-		err := db.transactionOnce(txCtx, fn, options.sqlOptions)
-		if err == nil {
-			return nil
+		committed, err := db.transactionOnce(txCtx, fn, options.sqlOptions)
+		if committed || err == nil {
+			return err
 		}
 		lastErr = err
 		if !isRetryableTransactionError(err) {
@@ -123,10 +123,10 @@ func (db *DB) runTransaction(ctx context.Context, fn func(txCtx context.Context,
 	return lastErr
 }
 
-func (db *DB) transactionOnce(ctx context.Context, fn func(txCtx context.Context, tx *DB) error, sqlOptions sql.TxOptions) (err error) {
+func (db *DB) transactionOnce(ctx context.Context, fn func(txCtx context.Context, tx *DB) error, sqlOptions sql.TxOptions) (committed bool, err error) {
 	txDB, err := db.Begin(ctx, txOptionsAsOption(sqlOptions))
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	defer func() {
@@ -139,10 +139,12 @@ func (db *DB) transactionOnce(ctx context.Context, fn func(txCtx context.Context
 			return
 		}
 		err = txDB.Commit(ctx)
+		// A listener can report a retryable error after SQL has committed.
+		committed = txDB.session.tx.closed.Load()
 	}()
 
 	err = fn(ctx, txDB)
-	return err
+	return false, err
 }
 
 // Begin starts a transaction and returns a DB clone bound to it.
@@ -241,7 +243,11 @@ func (db *DB) Commit(ctx context.Context) error {
 			spName = savepointName(uint64(state.depth))
 		}
 		if _, err := state.tx.ExecContext(ctx, "release savepoint "+spName); err != nil {
-			return translateTxError(db, err)
+			releaseErr := translateTxError(db, err)
+			// A failed release leaves writes visible to the outer transaction.
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+			defer cancel()
+			return errors.Join(releaseErr, db.Rollback(cleanup))
 		}
 		state.mu.Lock()
 		state.closed.Store(true)
@@ -291,7 +297,9 @@ func (db *DB) Rollback(ctx context.Context) error {
 		rbCtx, cancel := rollbackContext(ctx)
 		defer cancel()
 		if _, err := state.tx.ExecContext(rbCtx, "rollback to savepoint "+spName); err != nil {
-			return translateTxError(db, err)
+			// Fail closed if the server cannot confirm the savepoint rollback.
+			// All levels share one sql.Tx, so no ancestor can commit this work.
+			return errors.Join(translateTxError(db, err), state.tx.Rollback())
 		}
 		state.mu.Lock()
 		state.closed.Store(true)

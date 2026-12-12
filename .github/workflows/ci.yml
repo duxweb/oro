@@ -36,6 +36,46 @@ jobs:
       - name: Run Go checks
         run: .github/scripts/check-go.sh
 
+  databases:
+    name: SQLite, MySQL and PostgreSQL integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: oro_matrix
+          MYSQL_ROOT_PASSWORD: oro_matrix_root
+          MYSQL_USER: oro
+          MYSQL_PASSWORD: oro_matrix_local
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysql --protocol=tcp -h127.0.0.1 -uoro -poro_matrix_local -e 'SELECT 1' oro_matrix"
+          --health-interval=5s --health-timeout=5s --health-retries=24
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: oro_matrix
+          POSTGRES_USER: oro
+          POSTGRES_PASSWORD: oro_matrix_local
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd="pg_isready -h 127.0.0.1 -U oro -d oro_matrix"
+          --health-interval=5s --health-timeout=5s --health-retries=24
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Run integration tests serially against disposable services
+        env:
+          ORO_MYSQL_DSN: oro:oro_matrix_local@tcp(127.0.0.1:${{ job.services.mysql.ports[3306] }})/oro_matrix?parseTime=true&multiStatements=false
+          ORO_PGSQL_DSN: postgres://oro:oro_matrix_local@127.0.0.1:${{ job.services.postgres.ports[5432] }}/oro_matrix?sslmode=disable
+        run: go test -race -p 1 -count=1 -v ./driver/... ./extensions/...
+
   docs:
     name: Docs build
     runs-on: ubuntu-latest

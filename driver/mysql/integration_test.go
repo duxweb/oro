@@ -12,7 +12,7 @@ import (
 func TestMySQLIntegrationEntry(t *testing.T) {
 	dsn := os.Getenv("ORO_MYSQL_DSN")
 	if dsn == "" {
-		dsn = "root:root@tcp(localhost:3306)/duxorm?parseTime=true&multiStatements=false"
+		t.Skip("set ORO_MYSQL_DSN to a disposable integration database")
 	}
 
 	integrationtest.RunSmoke(t, integrationtest.DriverCase{

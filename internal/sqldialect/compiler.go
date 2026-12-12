@@ -43,6 +43,7 @@ type Profile struct {
 	QuoteChar            string
 	NumberedPlaceholders bool
 	SupportsILike        bool
+	FoldLikeFunction     string
 	EscapeLikeLiteral    string
 	OffsetWithoutLimit   string
 	AutoIncrementPK      string
@@ -785,6 +786,10 @@ func (c *Compiler) compileWhere(conditions []oro.Condition, start int) (string, 
 				return "", nil, &oro.Error{Op: c.op("where"), Kind: oro.ErrInvalidArgument, Field: condition.Field}
 			}
 			normalizedOp := oro.NormalizeConditionOperator(condition.Op)
+			fold := func(expr string) string { return expr }
+			if fn := c.Profile.FoldLikeFunction; fn != "" && (normalizedOp == "ilike" || normalizedOp == "not ilike") {
+				fold = func(expr string) string { return fn + "(" + expr + ")" }
+			}
 			if !c.Profile.SupportsILike {
 				switch normalizedOp {
 				case "ilike":
@@ -798,11 +803,11 @@ func (c *Compiler) compileWhere(conditions []oro.Condition, start int) (string, 
 				if err != nil {
 					return "", nil, err
 				}
-				parts = append(parts, prefix+c.QuoteIdent(condition.Field)+" "+normalizedOp+" "+sql)
+				parts = append(parts, prefix+fold(c.QuoteIdent(condition.Field))+" "+normalizedOp+" "+fold(sql))
 				args = append(args, sourceArgs...)
 				placeholderIndex = nextIndex
 			} else {
-				sql := prefix + c.QuoteIdent(condition.Field) + " " + normalizedOp + " " + c.Placeholder(placeholderIndex)
+				sql := prefix + fold(c.QuoteIdent(condition.Field)) + " " + normalizedOp + " " + fold(c.Placeholder(placeholderIndex))
 				if condition.Escape != "" {
 					if condition.Escape != `\` {
 						return "", nil, &oro.Error{Op: c.op("where"), Kind: oro.ErrInvalidArgument, Field: condition.Field}

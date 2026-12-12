@@ -12,7 +12,7 @@ import (
 func TestPostgreSQLIntegrationEntry(t *testing.T) {
 	dsn := os.Getenv("ORO_PGSQL_DSN")
 	if dsn == "" {
-		dsn = "postgres://root@localhost:5432/duxorm?sslmode=disable"
+		t.Skip("set ORO_PGSQL_DSN to a disposable integration database")
 	}
 
 	integrationtest.RunSmoke(t, integrationtest.DriverCase{

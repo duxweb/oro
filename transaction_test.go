@@ -624,3 +624,32 @@ func (retrySQLRows) Close() error {
 func (retrySQLRows) Next(dest []sqldriver.Value) error {
 	return io.EOF
 }
+
+func TestOnCommitContextNestedAndClosed(t *testing.T) {
+	db, ctx := openSQLiteTestDB(t)
+	other, _ := openSQLiteTestDB(t)
+	var stale context.Context
+	calls := 0
+	err := other.TransactionContext(ctx, func(outer context.Context) error {
+		return db.TransactionContext(outer, func(tx context.Context) error {
+			stale = tx
+			return db.TransactionContext(tx, func(nested context.Context) error {
+				return db.OnCommitContext(nested, func(after context.Context) {
+					calls++
+					if oro.TxFromContext(after, other) == nil || oro.TxFromContext(after, db) != nil {
+						t.Error("unexpected transaction binding")
+					}
+					if _, err := db.Table("products").Count(after); err != nil {
+						t.Error(err)
+					}
+				})
+			})
+		})
+	})
+	if err != nil || calls != 1 {
+		t.Fatalf("calls=%d err=%v", calls, err)
+	}
+	if err := db.OnCommitContext(stale, func(context.Context) { calls++ }); err == nil || calls != 1 {
+		t.Fatal("accepted closed transaction")
+	}
+}

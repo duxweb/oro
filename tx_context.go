@@ -126,3 +126,27 @@ func (query *TableQuery) withContextDB(ctx context.Context) *TableQuery {
 	clone.db = db
 	return &clone
 }
+
+// OnCommitContext runs fn after the outer transaction commits. Like OnCommit, it
+// requires a transaction. The callback retains request values and unrelated
+// transactions. A stale transaction context fails closed.
+func (db *DB) OnCommitContext(ctx context.Context, fn func(context.Context)) error {
+	if ctx == nil || fn == nil || db == nil {
+		return &Error{Op: "transaction.on_commit", Kind: ErrInvalidArgument}
+	}
+	tx := resolveContextDB(ctx, db)
+	return tx.OnCommit(func() {
+		node, _ := ctx.Value(txContextKey{}).(*txContextNode)
+		var others []*txContextNode
+		for ; node != nil; node = node.prev {
+			if node.runtime != db.runtime {
+				others = append(others, node)
+			}
+		}
+		var head *txContextNode
+		for i := len(others) - 1; i >= 0; i-- {
+			head = &txContextNode{runtime: others[i].runtime, tx: others[i].tx, prev: head}
+		}
+		fn(context.WithValue(ctx, txContextKey{}, head))
+	})
+}

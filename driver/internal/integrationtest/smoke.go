@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -427,9 +426,6 @@ func openWithLocationAndModels(t *testing.T, ctx context.Context, testCase Drive
 		},
 	})
 	if err != nil {
-		if isUnavailable(err) {
-			t.Skipf("%s integration database unavailable: %v", testCase.Name, err)
-		}
 		t.Fatal(err)
 	}
 	reset(t, ctx, db)
@@ -476,7 +472,9 @@ func reset(t *testing.T, ctx context.Context, db *oro.DB) {
 		"oro_integration_sync_items",
 		"oro_schema",
 	} {
-		_, _ = db.Raw("drop table if exists " + table).Exec(ctx)
+		if _, err := db.Raw("drop table if exists " + table).Exec(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -498,8 +496,23 @@ func runSchemaSync(t *testing.T, ctx context.Context, db *oro.DB) {
 	if err := db.Register(SyncExpanded{}); err != nil {
 		t.Fatal(err)
 	}
+	plan, err := db.SyncPlan(ctx)
+	if err != nil || len(plan) != 1 || plan[0].Kind != oro.SchemaAddColumn || plan[0].Column.ColumnName != "stock" {
+		t.Fatalf("unexpected stock migration plan %#v, error %v", plan, err)
+	}
 	if err := db.Sync(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if plan, err := db.SyncPlan(ctx); err != nil || len(plan) != 0 {
+		t.Fatalf("unexpected migration drift %#v, error %v", plan, err)
+	}
+	migrated, err := db.Use[SyncExpanded]().Where("ID", base.ID).First(ctx)
+	if err != nil || migrated == nil || migrated.Code != base.Code || migrated.Stock != 0 {
+		t.Fatalf("unexpected migrated row %#v, error %v", migrated, err)
+	}
+	legacy, err := db.Use[SyncBase]().Where("ID", base.ID).First(ctx)
+	if err != nil || legacy == nil || legacy.Code != base.Code {
+		t.Fatalf("previous model failed after migration: %#v, error %v", legacy, err)
 	}
 	row, err := db.Table("oro_integration_sync_items").Create(ctx, oro.Map{"code": "S002", "stock": 8})
 	if err != nil {
@@ -507,6 +520,18 @@ func runSchemaSync(t *testing.T, ctx context.Context, db *oro.DB) {
 	}
 	if gotUint(row["stock"]) != 8 {
 		t.Fatalf("expected synced stock column, got %#v", row)
+	}
+	// MySQL reports decimal aggregate results as byte slices.
+	type totals struct {
+		StockSum    int64
+		UnsignedSum uint64
+		Average     float64
+	}
+	summary, err := db.Table("oro_integration_sync_items").
+		Select(oro.Raw("SUM(stock) AS stock_sum"), oro.Raw("SUM(stock) AS unsigned_sum"), oro.Raw("AVG(stock) AS average")).
+		MapTo[totals]().First(ctx)
+	if err != nil || summary == nil || *summary != (totals{StockSum: 8, UnsignedSum: 8, Average: 4}) {
+		t.Fatalf("unexpected typed aggregate %#v, error %v", summary, err)
 	}
 }
 
@@ -781,12 +806,15 @@ func runTransaction(t *testing.T, ctx context.Context, db *oro.DB) {
 		if _, err := tx.Table("oro_integration_products").Create(ctx, oro.Map{"code": "TX003", "price": 30}); err != nil {
 			return err
 		}
-		_ = tx.Transaction(ctx, func(tx2 *oro.DB) error {
+		innerErr := tx.Transaction(ctx, func(tx2 *oro.DB) error {
 			if _, err := tx2.Table("oro_integration_products").Create(ctx, oro.Map{"code": "TX004", "price": 40}); err != nil {
 				return err
 			}
-			return errors.New("inner rollback")
+			return rollbackErr
 		})
+		if !errors.Is(innerErr, rollbackErr) {
+			return fmt.Errorf("unexpected nested rollback: %v", innerErr)
+		}
 		_, err := tx.Table("oro_integration_products").Create(ctx, oro.Map{"code": "TX005", "price": 50})
 		return err
 	})
@@ -799,6 +827,25 @@ func runTransaction(t *testing.T, ctx context.Context, db *oro.DB) {
 	}
 	if len(rows) != 2 || rows[0]["code"] != "TX003" || rows[1]["code"] != "TX005" {
 		t.Fatalf("unexpected nested transaction rows %#v", rows)
+	}
+
+	published := false
+	err = db.TransactionContext(ctx, func(outer context.Context) error {
+		if err := db.TransactionContext(outer, func(child context.Context) error {
+			if _, err := db.Table("oro_integration_products").Create(child, oro.Map{"code": "TX006", "price": 60}); err != nil {
+				return err
+			}
+			return db.OnCommitContext(child, func(context.Context) { published = true })
+		}); err != nil {
+			return err
+		}
+		return rollbackErr
+	})
+	if !errors.Is(err, rollbackErr) || published {
+		t.Fatalf("unexpected outer rollback: published=%v, error %v", published, err)
+	}
+	if exists, err := db.Table("oro_integration_products").Where("code", "TX006").Exists(ctx); err != nil || exists {
+		t.Fatalf("unexpected row after outer rollback: exists=%v, error %v", exists, err)
 	}
 }
 
@@ -1346,38 +1393,6 @@ func runTimeHandling(t *testing.T, ctx context.Context, db *oro.DB, displayLocat
 	if len(createdModels) != 2 || createdModels[0].CreatedAt.Location() != displayLocation || createdModels[1].UpdatedAt.Location() != displayLocation {
 		t.Fatalf("expected CreateManyResult timestamps in configured location, got %#v", createdModels)
 	}
-}
-
-func isUnavailable(err error) bool {
-	if err == nil {
-		return false
-	}
-	var ormErr *oro.Error
-	if errors.As(err, &ormErr) && ormErr.Cause != nil {
-		err = ormErr.Cause
-	}
-	message := strings.ToLower(fmt.Sprint(err))
-	unavailableParts := []string{
-		"connection refused",
-		"connect: connection refused",
-		"no such host",
-		"connection reset",
-		"server closed",
-		"timeout",
-		"deadline exceeded",
-		"access denied",
-		"authentication failed",
-		"password authentication failed",
-		"unknown database",
-		"database \"duxorm\" does not exist",
-		"role \"root\" does not exist",
-	}
-	for _, part := range unavailableParts {
-		if strings.Contains(message, part) {
-			return true
-		}
-	}
-	return false
 }
 
 func gotUint(value any) uint {

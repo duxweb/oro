@@ -10,6 +10,7 @@ import (
 
 type dialect struct {
 	disableReturning bool
+	unicodeFold      bool
 }
 
 var sqliteCompiler = sqldialect.New(sqldialect.Profile{
@@ -59,7 +60,12 @@ func (dialect) NormalizeType(dbType string) (oro.ColumnType, error) {
 	return oro.ColumnType{Logical: strings.ToLower(dbType), DBType: dbType}, nil
 }
 
-func (dialect) Compile(stmt oro.Statement) (oro.CompiledSQL, error) {
+func (d dialect) Compile(stmt oro.Statement) (oro.CompiledSQL, error) {
+	if d.unicodeFold {
+		compiler := *sqliteCompiler
+		compiler.Profile.FoldLikeFunction = "oro_unicode_fold"
+		return compiler.Compile(stmt)
+	}
 	return sqliteCompiler.Compile(stmt)
 }
 

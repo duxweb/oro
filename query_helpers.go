@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"sort"
 	"strings"
@@ -384,7 +385,7 @@ func (p *Paginator[T]) validate(page int) error {
 	if p.size < 1 {
 		return &Error{Op: "paginate", Kind: ErrInvalidArgument, Field: "size"}
 	}
-	if page < 1 {
+	if page < 1 || page-1 > math.MaxInt/p.size {
 		return &Error{Op: "paginate", Kind: ErrInvalidArgument, Field: "page"}
 	}
 	if p.count == nil || p.items == nil {
@@ -397,14 +398,14 @@ func pagesForTotal(total int64, size int) int {
 	if total <= 0 || size <= 0 {
 		return 0
 	}
-	return int((total + int64(size) - 1) / int64(size))
+	return int((total-1)/int64(size) + 1)
 }
 
 func resultCapacity(limit *int) int {
 	if limit == nil || *limit <= 0 {
 		return defaultResultCapacity
 	}
-	return *limit
+	return min(*limit, defaultChunkSize)
 }
 
 func paginateSpecError(spec QuerySpec) error {
