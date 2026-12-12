@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-12
+
+### Added
+
+- Batch related records by key and use dialect-aware time buckets.
+- Run callbacks with the committed transaction context cleared and share SQLite Unicode folding across drivers.
+
 ### Fixed
 
 - Decode numeric byte slices in typed projections, including MySQL decimal aggregates.
